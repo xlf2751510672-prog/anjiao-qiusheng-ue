@@ -12,7 +12,8 @@ topo_check.py — Anjiao UE 工程拓扑机械判据（C1 交付，ADR-S-0026 D-
   B-5  .uproject 的 AnjiaoEditor Type=Editor，且不出现在 Anjiao.Target.cs 模块列表
   D-7  API-* 实现指针赋值点（ANJIAO_BIND_API_* 调用，排除 #define 行）全部落在唯一装配根
        文件 AnjiaoGame/Private/AnjiaoAssemblyRoot.cpp；四个装配钩子各恰有 1 处外部调用点。
-       C1 绑定表为空（接缝留空，L3）=> 0 个绑定点、唯一指定点存在，判 PASS 并报数。
+       C1 绑定表为空（接缝留空，L3）=> 0 个绑定点；C2 起逐批在装配根补（C2 = 1 个
+       ContentSnapshot），判 PASS 并报数。
   GWT-TOPO-02  AnjiaoSim 内 grep 'FRand|FMath::RandRange|Randomize' 命中只准出现在
        API-CHT-DIE 实现体文件（约定：该文件含注释标记 'API-CHT-DIE implementation'，
        C5 实装骰子服务时打标；其余文件命中 = 违反 INV-01，报错）。C1 应为 0 命中。
@@ -91,9 +92,14 @@ def check_b3():
 def core_declared_interfaces():
     ifaces = set()
     pat = re.compile(r"class\s+(?:\w+_API\s+)?(I\w+)\s*:\s*public\s+IInterface")
+    # C2 起：UINTERFACE 标准模式（U 类继承 UInterface，I 类同名去 U 前缀）。
+    upat = re.compile(r"UINTERFACE\s*\([^)]*\)\s*class\s+(?:\w+_API\s+)?U(\w+)\s*:\s*public\s+UInterface",
+                      re.DOTALL)
     for f in module_sources("AnjiaoCore"):
         if f.suffix == ".h":
-            ifaces.update(pat.findall(read_text(f)))
+            text = read_text(f)
+            ifaces.update(pat.findall(text))
+            ifaces.update("I" + name for name in upat.findall(text))
     return ifaces
 
 
@@ -166,7 +172,7 @@ def check_d7():
                    ("AssembleProcess", "DisassembleProcess", "AssembleWorld", "DisassembleWorld"))
     ok = not stray and hooks_ok
     report(ok, "D-7",
-           "绑定点 %d 个全部在唯一装配根（C1 空表=接缝留空 L3，C2~C12 在此补）；越界 %s；钩子调用点 %s" %
+           "绑定点 %d 个全部在唯一装配根（C1 空表；C2 起逐批在装配根补）；越界 %s；钩子调用点 %s" %
            (bind_count, stray if stray else "无",
             {h: hook_sites.get(h, []) for h in ("AssembleProcess", "DisassembleProcess",
                                                 "AssembleWorld", "DisassembleWorld")}))

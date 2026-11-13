@@ -4,6 +4,7 @@
 #include "CoreMinimal.h"
 
 class UWorld;
+class UGameInstance;
 
 /**
  * AnjiaoAssemblyRoot — 装配根唯一（ARC-TOPOLOGY D-7）.
@@ -18,13 +19,14 @@ class UWorld;
  *  - World: assembled at AAnjiaoGameMode::InitGame, released at EndPlay.
  *    Hosts = World-level Subsystems (dice / combat / items / facilities / ecology / ...).
  *
- * C1 status: bind tables are EMPTY by design — no API implementation exists yet.
- * Each owning batch (C2~C12, 04-BACKLOG 第二之二章) adds its binds HERE, never elsewhere.
+ * C2 status: process bind table holds exactly ONE entry — ContentSnapshot (data pipeline,
+ * ARC-DATAPIPELINE / ADR-S-0012). World table still empty (C4~C11 seams below).
+ * Each owning batch adds its binds HERE, never elsewhere.
  * Unbound services assert-and-report at Resolve time (L3: no guessed values).
  */
 namespace AnjiaoAssemblyRoot
 {
-	void AssembleProcess();
+	void AssembleProcess(UGameInstance* GameInstance);
 	void DisassembleProcess();
 	void AssembleWorld(UWorld* World);
 	void DisassembleWorld();
