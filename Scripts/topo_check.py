@@ -172,7 +172,7 @@ def check_d7():
                    ("AssembleProcess", "DisassembleProcess", "AssembleWorld", "DisassembleWorld"))
     ok = not stray and hooks_ok
     report(ok, "D-7",
-           "绑定点 %d 个全部在唯一装配根（C1 空表；C2 起逐批在装配根补）；越界 %s；钩子调用点 %s" %
+           "绑定点 %d 个全部在唯一装配根（C1 空表 → C2 起逐批在装配根补）；越界 %s；钩子调用点 %s" %
            (bind_count, stray if stray else "无",
             {h: hook_sites.get(h, []) for h in ("AssembleProcess", "DisassembleProcess",
                                                 "AssembleWorld", "DisassembleWorld")}))

@@ -3,7 +3,10 @@
 #include "AnjiaoAssemblyRoot.h"
 #include "Services/AnjiaoServiceRegistry.h"
 #include "Data/AnjiaoContentSubsystem.h"
+#include "World/AnjiaoClockSubsystem.h"
+#include "World/AnjiaoWorldIndexSubsystem.h"
 #include "Engine/GameInstance.h"
+#include "Engine/World.h"
 
 void AnjiaoAssemblyRoot::AssembleProcess(UGameInstance* GameInstance)
 {
@@ -15,7 +18,9 @@ void AnjiaoAssemblyRoot::AssembleProcess(UGameInstance* GameInstance)
 	// ✅ C2（数据管线）已兑现：内容表/资产绑定只读快照访问口（ARC-DATAPIPELINE / ADR-S-0012）。
 	//    绑定 id = "ContentSnapshot"（非编号 API-*，不预占号段 L10）；实现体在 AnjiaoSim，
 	//    由 GameInstance SubsystemCollection 持有（注册表只弱观察，GC 规则 D-3）。
-	// ⛔ 接缝 C3（MOD-WRL）：时钟/日历 GameInstance Subsystem → ANJIAO_BIND_API_PROCESS(...)
+	// ✅ C3（MOD-WRL）已兑现：时钟/日历（API-WRL-001~008，IAnjiaoClockApi）。
+	//    绑定 id = "WorldClock"；宿主进程级（ARC-OWNERSHIP D-2 白名单第①件，跨 World 不销毁）。
+	//    LoadCalendar 在 SEQ-BOOT 世界生成之前（模块卡 §3）；缺行启动断言报 OPEN 号（GWT-WRL-07）。
 	// ⛔ 接缝 C7（MOD-SAV）：存档会话 Subsystem               → ANJIAO_BIND_API_PROCESS(...)
 	// ============================================================================
 	checkf(GameInstance, TEXT("[Anjiao] AssembleProcess: GameInstance host is null (D-7)."));
@@ -25,8 +30,13 @@ void AnjiaoAssemblyRoot::AssembleProcess(UGameInstance* GameInstance)
 	Content->LoadContent(); // SEQ-BOOT：启动期一次成型，二次装载即断言（ADR-S-0012 I-2）。
 	ANJIAO_BIND_API_PROCESS(FName(TEXT("ContentSnapshot")), Content);
 
+	UAnjiaoClockSubsystem* Clock = GameInstance->GetSubsystem<UAnjiaoClockSubsystem>();
+	checkf(Clock, TEXT("[Anjiao] AssembleProcess: UAnjiaoClockSubsystem missing — host whitelist broken (D-2)."));
+	Clock->LoadCalendar(); // SEQ-BOOT：日历一次成型；先于世界生成（否则首日结算丢失）。
+	ANJIAO_BIND_API_PROCESS(FName(TEXT("WorldClock")), Clock);
+
 	UE_LOG(LogTemp, Log,
-		TEXT("[Anjiao] Assembly root (process): 1 API service bound (ContentSnapshot, C2); C3/C7 seams remain at this single site (D-7)."));
+		TEXT("[Anjiao] Assembly root (process): 2 API services bound (ContentSnapshot C2, WorldClock C3); C7 seam remains at this single site (D-7)."));
 }
 
 void AnjiaoAssemblyRoot::DisassembleProcess()
@@ -38,9 +48,11 @@ void AnjiaoAssemblyRoot::DisassembleProcess()
 void AnjiaoAssemblyRoot::AssembleWorld(UWorld* World)
 {
 	// ============================================================================
-	// World 域绑定表（D-7 唯一点）。C1 = 空表：接缝留空，归属批次实装时在此补一行。
+	// World 域绑定表（D-7 唯一点）。归属批次实装时在此补一行。
 	// 宿主 = World 级 Subsystem / 服务（ARC-OWNERSHIP D-1）。
 	//
+	// ✅ C3（MOD-WRL）已兑现：空间索引（API-WRL-009~011，IAnjiaoWorldIndexApi）。
+	//    绑定 id = "WorldIndex"；宿主 World 级（探索进度按 World 分仓，主世界不因进地牢丢失）。
 	// ⛔ 接缝 C4（MOD-CHR）：属性/三压力服务   → ANJIAO_BIND_API_WORLD(...)
 	// ⛔ 接缝 C5（MOD-CHT）：骰子唯一入口（非 UObject，ARC-RNG）→ ANJIAO_BIND_API_WORLD(..., MakeShared<...>())
 	//                        伤害管线 / 叠加统一服务（API-CHT-003 唯一合算点）
@@ -50,8 +62,14 @@ void AnjiaoAssemblyRoot::AssembleWorld(UWorld* World)
 	// ⛔ 接缝 C10（MOD-ECO/MOD-MGC）：生态结算/法术增益位 → ANJIAO_BIND_API_WORLD(...)
 	// ⛔ 接缝 C11（MOD-ECON/MOD-DUN）：定价交易/地牢撤离（冻结项零代码）→ ANJIAO_BIND_API_WORLD(...)
 	// ============================================================================
+	checkf(World, TEXT("[Anjiao] AssembleWorld: World host is null (D-7)."));
+
+	UAnjiaoWorldIndexSubsystem* WorldIndex = World->GetSubsystem<UAnjiaoWorldIndexSubsystem>();
+	checkf(WorldIndex, TEXT("[Anjiao] AssembleWorld: UAnjiaoWorldIndexSubsystem missing — host whitelist broken (D-1)."));
+	ANJIAO_BIND_API_WORLD(FName(TEXT("WorldIndex")), WorldIndex);
+
 	UE_LOG(LogTemp, Log,
-		TEXT("[Anjiao] Assembly root (world '%s'): 0 API services bound — C1 seams empty; C4~C11 fill this single site (D-7)."),
+		TEXT("[Anjiao] Assembly root (world '%s'): 1 API service bound (WorldIndex, C3); C4~C11 seams remain at this single site (D-7)."),
 		*GetNameSafe(World));
 }
 

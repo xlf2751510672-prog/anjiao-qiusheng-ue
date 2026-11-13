@@ -3,87 +3,12 @@
 //   缺表即断言（D-1，不空表继续）→ RowStruct 同一性 → 字段集断言（B3/GWT-DATA-03）
 //   → 行 ID 非空/唯一/键值一致（B4）→ 值拷贝进快照（D-2）→ 跨表缺行报 ⛔OPEN-*（B5）。
 // 运行时零写表路径（GWT-DATA-02）：UDataTable* 只在本函数栈内，不出管线；对外只有 const 行指针。
+// C3 提取：受检加载模板移入共享头 AnjiaoCheckedTableLoad.h（二十一张表同一套加载纪律，
+// 技术配置表归各 owning 批次经同一模板加载）；本文件行为零变化。
 #include "Data/AnjiaoContentSubsystem.h"
-#include "Engine/DataTable.h"
-#include "UObject/UnrealType.h"
+#include "Data/AnjiaoCheckedTableLoad.h"
 
-namespace
-{
-	/** 字段清单 → FName 集（manifest 逐一照 63 §2 / 64 §2，只含字段名不含任何值，L1）。 */
-	TArray<FName> FieldSet(std::initializer_list<const TCHAR*> Names)
-	{
-		TArray<FName> Out;
-		Out.Reserve(static_cast<int32>(Names.size()));
-		for (const TCHAR* N : Names)
-		{
-			Out.Add(FName(N));
-		}
-		return Out;
-	}
-
-	/**
-	 * 单表加载 + 三条断言（SEQ-BOOT B2/B3/B4）。
-	 * IdField = 行首列成员指针（业务表 RowId / 绑定表 AssetId）。
-	 */
-	template<typename RowType>
-	void LoadTableChecked(const TCHAR* TablePath, UScriptStruct* ExpectedStruct,
-		const TArray<FName>& ExpectedFields, FName RowType::*IdField,
-		TMap<FName, RowType>& OutMap)
-	{
-		// B2：缺表即断言（ADR-S-0012 D-1：无"空表继续"分支）。
-		UDataTable* Table = LoadObject<UDataTable>(nullptr, TablePath);
-		checkf(Table != nullptr,
-			TEXT("[Anjiao] SEQ-BOOT B2: content table missing: %s — assert, no fallback. ")
-			TEXT("Table assets are shape carriers; row values belong to content-import batch (⛔OPEN-0008)."),
-			TablePath);
-
-		// RowStruct 同一性（D-1 派生方向：表必须挂本层映射出的结构）。
-		checkf(Table->GetRowStruct() == ExpectedStruct,
-			TEXT("[Anjiao] SEQ-BOOT B3: table %s row struct mismatch (expected %s)."),
-			TablePath, *ExpectedStruct->GetName());
-
-		// B3：字段集 = 映射结果（多一个 = 幽灵列，少一个 = 漏派生；GWT-DATA-03，不回落默认值）。
-		TSet<FName> ActualFields;
-		for (TFieldIterator<FProperty> It(ExpectedStruct); It; ++It)
-		{
-			ActualFields.Add(It->GetFName());
-		}
-		TArray<FString> Missing, Ghost;
-		for (const FName& F : ExpectedFields)
-		{
-			if (!ActualFields.Contains(F))
-			{
-				Missing.Add(F.ToString());
-			}
-		}
-		for (const FName& F : ActualFields)
-		{
-			if (!ExpectedFields.Contains(F))
-			{
-				Ghost.Add(F.ToString());
-			}
-		}
-		checkf(Missing.Num() == 0 && Ghost.Num() == 0,
-			TEXT("[Anjiao] SEQ-BOOT B3: field-set mismatch on %s — missing(漏派生)=[%s] ghost(幽灵列)=[%s] ")
-			TEXT("(mapping authority = 63-table-mapping §2 / 64-asset-binding §2)."),
-			TablePath, *FString::Join(Missing, TEXT(",")), *FString::Join(Ghost, TEXT(",")));
-
-		// B4：行 ID 非空、唯一、键值一致（需求层 R3：改名不复用由导入侧保证，此处只验形状）。
-		Table->ForeachRow<RowType>(TEXT("Anjiao SEQ-BOOT B4 (C2 content pipeline)"),
-			[&](FName RowName, const RowType& Row)
-			{
-				checkf(!RowName.IsNone(),
-					TEXT("[Anjiao] SEQ-BOOT B4: empty row name in %s."), TablePath);
-				checkf(Row.*IdField == RowName,
-					TEXT("[Anjiao] SEQ-BOOT B4: row key '%s' != first-column id '%s' in %s."),
-					*RowName.ToString(), *(Row.*IdField).ToString(), TablePath);
-				checkf(!OutMap.Contains(RowName),
-					TEXT("[Anjiao] SEQ-BOOT B4: duplicate row id '%s' in %s."),
-					*RowName.ToString(), TablePath);
-				OutMap.Add(RowName, Row); // 值拷贝（ADR-S-0012 D-2）；表对象不出本函数。
-			});
-	}
-}
+using namespace AnjiaoCheckedTableLoad;
 
 void UAnjiaoContentSubsystem::LoadContent()
 {
@@ -128,21 +53,29 @@ void UAnjiaoContentSubsystem::LoadContent()
 
 	// ---- B2~B4：八张表（七类业务 + 资产绑定；十三张技术配置表归 C3+ 各 owning 批次） ----
 	LoadTableChecked<FAnjiaoItemRow>(TEXT("/Game/Data/DT_Items.DT_Items"),
-		FAnjiaoItemRow::StaticStruct(), ItemFields, &FAnjiaoItemRow::RowId, Snapshot.Items);
+		FAnjiaoItemRow::StaticStruct(), ItemFields, &FAnjiaoItemRow::RowId, Snapshot.Items,
+		TEXT("Anjiao SEQ-BOOT B4 (C2 content pipeline)"));
 	LoadTableChecked<FAnjiaoRecipeRow>(TEXT("/Game/Data/DT_Recipes.DT_Recipes"),
-		FAnjiaoRecipeRow::StaticStruct(), RecipeFields, &FAnjiaoRecipeRow::RowId, Snapshot.Recipes);
+		FAnjiaoRecipeRow::StaticStruct(), RecipeFields, &FAnjiaoRecipeRow::RowId, Snapshot.Recipes,
+		TEXT("Anjiao SEQ-BOOT B4 (C2 content pipeline)"));
 	LoadTableChecked<FAnjiaoFacilityRow>(TEXT("/Game/Data/DT_Facilities.DT_Facilities"),
-		FAnjiaoFacilityRow::StaticStruct(), FacilityFields, &FAnjiaoFacilityRow::RowId, Snapshot.Facilities);
+		FAnjiaoFacilityRow::StaticStruct(), FacilityFields, &FAnjiaoFacilityRow::RowId, Snapshot.Facilities,
+		TEXT("Anjiao SEQ-BOOT B4 (C2 content pipeline)"));
 	LoadTableChecked<FAnjiaoCreatureRow>(TEXT("/Game/Data/DT_Creatures.DT_Creatures"),
-		FAnjiaoCreatureRow::StaticStruct(), CreatureFields, &FAnjiaoCreatureRow::RowId, Snapshot.Creatures);
+		FAnjiaoCreatureRow::StaticStruct(), CreatureFields, &FAnjiaoCreatureRow::RowId, Snapshot.Creatures,
+		TEXT("Anjiao SEQ-BOOT B4 (C2 content pipeline)"));
 	LoadTableChecked<FAnjiaoSpellRow>(TEXT("/Game/Data/DT_Spells.DT_Spells"),
-		FAnjiaoSpellRow::StaticStruct(), SpellFields, &FAnjiaoSpellRow::RowId, Snapshot.Spells);
+		FAnjiaoSpellRow::StaticStruct(), SpellFields, &FAnjiaoSpellRow::RowId, Snapshot.Spells,
+		TEXT("Anjiao SEQ-BOOT B4 (C2 content pipeline)"));
 	LoadTableChecked<FAnjiaoFoodRow>(TEXT("/Game/Data/DT_Food.DT_Food"),
-		FAnjiaoFoodRow::StaticStruct(), FoodFields, &FAnjiaoFoodRow::RowId, Snapshot.Food);
+		FAnjiaoFoodRow::StaticStruct(), FoodFields, &FAnjiaoFoodRow::RowId, Snapshot.Food,
+		TEXT("Anjiao SEQ-BOOT B4 (C2 content pipeline)"));
 	LoadTableChecked<FAnjiaoEquipmentRow>(TEXT("/Game/Data/DT_Equipment.DT_Equipment"),
-		FAnjiaoEquipmentRow::StaticStruct(), EquipmentFields, &FAnjiaoEquipmentRow::RowId, Snapshot.Equipment);
+		FAnjiaoEquipmentRow::StaticStruct(), EquipmentFields, &FAnjiaoEquipmentRow::RowId, Snapshot.Equipment,
+		TEXT("Anjiao SEQ-BOOT B4 (C2 content pipeline)"));
 	LoadTableChecked<FAnjiaoAssetBindingRow>(TEXT("/Game/Data/DT_AssetBinding.DT_AssetBinding"),
-		FAnjiaoAssetBindingRow::StaticStruct(), BindingFields, &FAnjiaoAssetBindingRow::AssetId, AssetBindings);
+		FAnjiaoAssetBindingRow::StaticStruct(), BindingFields, &FAnjiaoAssetBindingRow::AssetId, AssetBindings,
+		TEXT("Anjiao SEQ-BOOT B4 (C2 content pipeline)"));
 
 	// ---- B5：跨表引用缺行 → 记 MissingRows 并报 ⛔OPEN-*（不回落默认值）。
 	// 只查目标表明确的引用；多表目标（source_refs/use_refs/unlock_req）与未加载表
