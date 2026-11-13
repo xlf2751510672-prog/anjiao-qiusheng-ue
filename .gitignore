@@ -1,0 +1,24 @@
+# UE build artifacts — must never be committed (ADR-S-0002 §3 / ADR-S-0005 D-4).
+#判据: after saving a level, `git status` shows ONLY Content/**.uasset, never these.
+Binaries/
+Intermediate/
+DerivedDataCache/
+Saved/
+Build/
+.vs/
+*.sln
+*.slnx
+
+# IDE / compiler cruft
+*.VC.db
+*.VC.opendb
+*.opensdf
+*.sdf
+*.aps
+*.xcworkspace
+enc_temp_folder/
+
+# OS cruft
+Thumbs.db
+Desktop.ini
+.DS_Store
