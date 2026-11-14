@@ -5,6 +5,8 @@
 #include "Character/AnjiaoCharacterComponent.h"
 #include "World/AnjiaoClockSubsystem.h"
 #include "Data/AnjiaoCheckedTableLoad.h"
+#include "Services/AnjiaoStackRules.h"
+#include "State/AnjiaoCombatState.h"
 #include "Engine/World.h"
 #include "Engine/GameInstance.h"
 
@@ -126,6 +128,29 @@ void UAnjiaoPressureTickService::RegisterCharacter(UAnjiaoCharacterComponent* Co
 		UAnjiaoClockSubsystem* C = WeakClock.Get();
 		return C ? C->GetSimSeconds() : 0;
 	});
+	// ✅ C5 API-CHT-003 接缝兑现：实时值合算外包 MOD-CHT（FORM-STACK-01，本模块零叠加规则）。
+	// 基础值 + 修改器列表 → 叠加求值（同池取最高、池间相加）；修改器池名按属性维度 [技术值]（记 C5 回执）。
+	Comp->SetStackResolver([](EAnjiaoAbility Attr, int32 Base, const TArray<FAnjiaoAbilityModifier>& Mods) -> int32
+	{
+		TArray<FAnjiaoStackContribution> Items;
+		for (const FAnjiaoAbilityModifier& M : Mods)
+		{
+			if (M.Attr != Attr)
+			{
+				continue; // 只合算本属性维度的修改器
+			}
+			FAnjiaoStackContribution Item;
+			Item.Pool = FName(FString::Printf(TEXT("ABILITY_%d"), static_cast<int32>(Attr)));
+			Item.Kind = EAnjiaoStackKind::ADDITIVE;
+			Item.Value = M.Delta;
+			Item.SourceId = M.SourceId;
+			Items.Add(MoveTemp(Item));
+		}
+		return Base + AnjiaoStackRules::EvaluateStacks(Items).Total;
+	});
+	// ⛔ HealSink / DamageSink 接缝保持条件式（C4 既定设计）：可伤组件由创建链 B15 / 怪物 B13 生成并登记，
+	//    届时经 CombatSubsystem::RegisterDamageable 绑定治疗投递（API-CHT-005）与归零扣血（INTERNAL_FAILURE 管线）。
+	//    C5 管线能力已就绪（UAnjiaoDamageableComponent），生产宿主待 B15；未绑定则只记账/只出位（不扣血）。
 	Characters.AddUnique(Comp);
 }
 

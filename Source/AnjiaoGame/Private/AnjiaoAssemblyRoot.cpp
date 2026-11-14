@@ -6,6 +6,8 @@
 #include "World/AnjiaoClockSubsystem.h"
 #include "World/AnjiaoWorldIndexSubsystem.h"
 #include "Character/AnjiaoPressureTickService.h"
+#include "Combat/AnjiaoCombatSubsystem.h"
+#include "Combat/AnjiaoDiceService.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 
@@ -58,8 +60,10 @@ void AnjiaoAssemblyRoot::AssembleWorld(UWorld* World)
 	//    绑定 id = "CharacterPressure"（非编号 API-*，不预占号段 L10）；宿主 World 级 UWorldSubsystem。
 	//    LoadPressureConfig 在 SEQ-BOOT 显式调用（同 C3 LoadCalendar）；缺行启动断言报 OPEN-0223（GWT-ATTR-08）。
 	//    每角色 IAnjiaoCharacterApi 由 UAnjiaoCharacterComponent 实现，B15 创建链生成时经 RegisterCharacter 登记。
-	// ⛔ 接缝 C5（MOD-CHT）：骰子唯一入口（非 UObject，ARC-RNG）→ ANJIAO_BIND_API_WORLD(..., MakeShared<...>())
-	//                        伤害管线 / 叠加统一服务（API-CHT-003 唯一合算点）
+	// ✅ C5（MOD-CHT）已兑现：骰子唯一入口（非 UObject，ARC-RNG）+ 战斗服务（API-CHT-006 / 可伤组件登记）。
+	//    绑定 id = "CombatDice"（共享指针，宿主 UAnjiaoCombatSubsystem 持 TSharedRef）+ "CombatService"。
+	//    LoadCombatConfig 在 SEQ-BOOT 显式调用（同 C3/C4）；缺 CRIT-* 行启动断言报 OPEN-0008（GWT-CHT-07）。
+	//    叠加统一服务 API-CHT-003 是静态纯函数（AnjiaoStackRules），不经注册表（编译期供给，同 API-WRL-012）。
 	// ⛔ 接缝 C6（MOD-ITEM）：容器/发号器服务 → ANJIAO_BIND_API_WORLD(...)
 	// ⛔ 接缝 C8（MOD-INP/MOD-CLS）：门控与成长 → ANJIAO_BIND_API_WORLD(...)
 	// ⛔ 接缝 C9（MOD-BLD/MOD-FOOD）：设施调度/食谱腐坏 → ANJIAO_BIND_API_WORLD(...)
@@ -77,8 +81,14 @@ void AnjiaoAssemblyRoot::AssembleWorld(UWorld* World)
 	Pressure->LoadPressureConfig(); // SEQ-BOOT：压力配置一次成型 + 向时钟登记 JOB-PRESSURE-TICK provider。
 	ANJIAO_BIND_API_WORLD(FName(TEXT("CharacterPressure")), Pressure);
 
+	UAnjiaoCombatSubsystem* Combat = World->GetSubsystem<UAnjiaoCombatSubsystem>();
+	checkf(Combat, TEXT("[Anjiao] AssembleWorld: UAnjiaoCombatSubsystem missing — host whitelist broken (D-1)."));
+	Combat->LoadCombatConfig(); // SEQ-BOOT：战斗配置一次成型；缺 CRIT-* 行启动断言报 OPEN-0008（GWT-CHT-07）。
+	ANJIAO_BIND_API_WORLD(FName(TEXT("CombatDice")), Combat->GetDiceService()); // 非 UObject 共享指针（ARC-RNG 1.1）
+	ANJIAO_BIND_API_WORLD(FName(TEXT("CombatService")), Combat);
+
 	UE_LOG(LogTemp, Log,
-		TEXT("[Anjiao] Assembly root (world '%s'): 2 API services bound (WorldIndex C3, CharacterPressure C4); C5~C11 seams remain at this single site (D-7)."),
+		TEXT("[Anjiao] Assembly root (world '%s'): 4 API services bound (WorldIndex C3, CharacterPressure C4, CombatDice+CombatService C5); C6~C11 seams remain at this single site (D-7)."),
 		*GetNameSafe(World));
 }
 

@@ -1,6 +1,6 @@
 // Anjiao · TYP-DICE-EXPR 骰子表达式（C2 实装 65-structs-combat §2.2；B4 契约）。
 // 入参由调用方从内容表读出后构造（服务不查表，ARC-RNG 1.1）；不落盘、不进 RUN-*。
-// 本批只建 EXPR；TYP-DICE-RESULT 归 C5 骰子服务批次。
+// C2 建 EXPR；TYP-DICE-RESULT 已由 C5 落 State/AnjiaoCombatState.h（FAnjiaoDiceResult）。
 #pragma once
 
 #include "CoreMinimal.h"
