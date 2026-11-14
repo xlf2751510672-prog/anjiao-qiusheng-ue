@@ -88,6 +88,21 @@ struct FAnjiaoPressureTickProvider
 	bool IsBound() const { return GetNextDue.IsSet(); }
 };
 
+/**
+ * FAnjiaoActionTickProvider — C8 MOD-INP 向时钟登记的 T1 节拍提供者（JOB-ACTION-TICK 归 INP 持有）。
+ * 时钟只调这两个函数、不含任何门控规则（I-10）；SimSeconds 唯一赋值点不变。
+ * 由 UAnjiaoActionGateSubsystem 在装配根注册、Deinitialize 清除（World 级宿主，进程级时钟跨 World）。
+ * GetNextDue 回执行窗口截止（无进行中动作 = MAX_int64）；SettleTo 到点解锁 + 发沿（一帧至多一次）。
+ * 档位 T1 10Hz（ADR-S-0016 D-5）：边界集含动作截止 ⇒ 快进与逐帧同链解锁（GWT-INP-04/09）。
+ */
+struct FAnjiaoActionTickProvider
+{
+	TFunction<int64()> GetNextDue;
+	TFunction<void(int64)> SettleTo;
+
+	bool IsBound() const { return GetNextDue.IsSet(); }
+};
+
 UCLASS()
 class ANJIAOSIM_API UAnjiaoClockSubsystem : public UGameInstanceSubsystem, public IAnjiaoClockApi, public FTickableGameObject
 {
@@ -151,6 +166,13 @@ public:
 	void RegisterPressureTickProvider(FAnjiaoPressureTickProvider Provider);
 	/** 清除压力 provider（服务 Deinitialize 调用；清除后 AdvanceTo 退回 C3 四边界行为）。 */
 	void ClearPressureTickProvider();
+
+	// ---- C8 T1 动作节拍提供者（MOD-INP 经此接入 AdvanceTo 边界集，时钟不含规则 I-10） ----
+
+	/** 注册动作 provider（UAnjiaoActionGateSubsystem 唯一调用；重复注册即断言）。 */
+	void RegisterActionTickProvider(FAnjiaoActionTickProvider Provider);
+	/** 清除动作 provider（门控 Deinitialize 调用；清除后 AdvanceTo 不含动作边界）。 */
+	void ClearActionTickProvider();
 
 	/** 队列只读面（诊断/存档汇总用；C7 存档接线时取整队）。 */
 	const TArray<FAnjiaoExpiryEntry>& GetExpiryQueue() const { return ExpiryQueue; }
@@ -268,6 +290,9 @@ private:
 
 	/** C4 压力节拍提供者（MOD-CHR 注册；未绑定 = C3 行为，AdvanceTo 不含压力边界）。 */
 	FAnjiaoPressureTickProvider PressureProvider;
+
+	/** C8 T1 动作节拍提供者（MOD-INP 注册；未绑定 = C3 行为，AdvanceTo 不含动作边界）。 */
+	FAnjiaoActionTickProvider ActionProvider;
 
 	/** C6 到期事务钩子（MOD-ITEM 注册；未绑定 = C3 行为，AdvanceTo 不包事务）。 */
 	TFunction<void()> ExpiryBeginTransaction;

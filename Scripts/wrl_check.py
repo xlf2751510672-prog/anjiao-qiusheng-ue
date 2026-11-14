@@ -174,12 +174,17 @@ def check_i7_no_flush():
 
 
 def check_job_count():
+    # MOD-WRL 自有 JOB 恰四个（模块卡 §6）。他模块经 provider 钩子接入的节拍不计入：
+    # JOB-PRESSURE-TICK 归 MOD-CHR（C4）、JOB-ACTION-TICK 归 MOD-INP（C8，ADR-S-0016 D-5）——
+    # 时钟只是驱动方（RegisterPressureTickProvider / RegisterActionTickProvider），不持有这些 JOB。
+    provider_owned = {"PRESSURE-TICK", "ACTION-TICK"}
     jobs = set()
     for f in WRL_FILES[:2]:  # 四个 JOB 全在时钟宿主（模块卡 §6）
         jobs.update(re.findall(r"JOB-([A-Z-]+)", read_text(f)))
+    jobs -= provider_owned  # 排除他模块 provider 节拍（非 MOD-WRL 新增）
     expected = {"CLOCK-ADVANCE", "PHASE-TICK", "DAILY-TICK", "EXPIRY-TICK"}
     report(jobs == expected, "模块卡 §6（JOB 恰四个）",
-           "JOB-* = %s（不得新增第五个）" % sorted(jobs))
+           "MOD-WRL 自有 JOB-* = %s（provider 节拍 PRESSURE/ACTION 归 CHR/INP，不计入）" % sorted(jobs))
 
 
 def check_self_contained():

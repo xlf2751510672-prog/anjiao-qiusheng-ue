@@ -318,6 +318,8 @@ void UAnjiaoClockSubsystem::AdvanceTo(int64 TargetSimSeconds)
 	{
 		PressureProvider.BeginTransaction();
 	}
+	// C8 T1 动作节拍（MOD-INP provider）：执行窗口截止参与边界集 ⇒ 快进与逐帧同链解锁（GWT-INP-04/09）。
+	const bool bActionBound = ActionProvider.IsBound();
 	// C6 到期事务括号（MOD-ITEM 负重档沿：快进只发最终一条，GWT-ITEM-09；到期项仍逐项各发）。
 	const bool bExpiryHookBound = ExpiryBeginTransaction.IsSet() && ExpiryFlushEvents.IsSet();
 	if (bExpiryHookBound)
@@ -333,12 +335,16 @@ void UAnjiaoClockSubsystem::AdvanceTo(int64 TargetSimSeconds)
 		const int64 NextPressure = bPressureBound
 			? FMath::Max(PressureProvider.GetNextDue(), Clock.SimSeconds)
 			: MAX_int64;
+		const int64 NextAction = bActionBound
+			? FMath::Max(ActionProvider.GetNextDue(), Clock.SimSeconds)
+			: MAX_int64;
 		const int64 Next = FMath::Min(FMath::Min(TargetSimSeconds, NextPhase),
-			FMath::Min(FMath::Min(NextAnchor, NextExpiry), NextPressure));
+			FMath::Min(FMath::Min(NextAnchor, NextExpiry), FMath::Min(NextPressure, NextAction)));
 		const bool bPhaseAtNext = (Next == NextPhase);
 		const bool bAnchorAtNext = (Next == NextAnchor);
 		const bool bExpiryAtNext = (Next == NextExpiry);
 		const bool bPressureAtNext = (Next == NextPressure);
+		const bool bActionAtNext = (Next == NextAction);
 
 		// ★ 全工程 SimSeconds 的唯一赋值点经 AssignSimSeconds 助手（GWT-WRL-02：赋值点 = 1，MOD-WRL 唯一 writer）。
 		AssignSimSeconds(Next);
@@ -359,6 +365,10 @@ void UAnjiaoClockSubsystem::AdvanceTo(int64 TargetSimSeconds)
 		if (bPressureAtNext)
 		{
 			PressureProvider.SettleTo(Next); // MOD-CHR 压力结算（批量补算，ADR-S-0009 D-1）
+		}
+		if (bActionAtNext)
+		{
+			ActionProvider.SettleTo(Next); // MOD-INP T1 到点解锁（一帧至多一次解锁沿，ADR-S-0016 D-5）
 		}
 	}
 	if (bPressureBound)
@@ -706,6 +716,21 @@ void UAnjiaoClockSubsystem::RegisterPressureTickProvider(FAnjiaoPressureTickProv
 void UAnjiaoClockSubsystem::ClearPressureTickProvider()
 {
 	PressureProvider = FAnjiaoPressureTickProvider();
+}
+
+void UAnjiaoClockSubsystem::RegisterActionTickProvider(FAnjiaoActionTickProvider Provider)
+{
+	checkf(!ActionProvider.IsBound(),
+		TEXT("[Anjiao] action tick provider already registered — one authoritative MOD-INP host ")
+		TEXT("(C8; duplicate registration is an assembly error / second source of truth)."));
+	checkf(Provider.IsBound(),
+		TEXT("[Anjiao] action tick provider must bind GetNextDue (C8 MOD-INP)."));
+	ActionProvider = MoveTemp(Provider);
+}
+
+void UAnjiaoClockSubsystem::ClearActionTickProvider()
+{
+	ActionProvider = FAnjiaoActionTickProvider();
 }
 
 void UAnjiaoClockSubsystem::MaybeScanExpiry()

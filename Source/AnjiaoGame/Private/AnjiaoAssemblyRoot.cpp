@@ -9,6 +9,8 @@
 #include "Combat/AnjiaoCombatSubsystem.h"
 #include "Combat/AnjiaoDiceService.h"
 #include "Item/AnjiaoItemSubsystem.h"
+#include "Input/AnjiaoActionGateSubsystem.h"
+#include "Progression/AnjiaoProgressionComponent.h"
 #include "AnjiaoSaveSubsystem.h"
 #include "Save/AnjiaoSaveWorldBridge.h"
 #include "Misc/Paths.h"
@@ -85,7 +87,11 @@ void AnjiaoAssemblyRoot::AssembleWorld(UWorld* World)
 	//    绑定 id = "SaveWorldBridge"；宿主 World 级。装配根把桥注入进程级 Save 会话（SetBridge）。
 	//    战斗态读数接缝（API-INP-005）归 C8：本批不注入 ⇒ CanSaveNow 保守拒绝 + Development 断言（D-7，禁默认放行）；
 	//    C7 测试经夹具注入战斗读数。PIE 冒烟只验装配绑定，不触发存档（同 C3~C6 上游闸门先挡手法）。
-	// ⛔ 接缝 C8（MOD-INP/MOD-CLS）：门控与成长 + 战斗态读数注入 → ANJIAO_BIND_API_WORLD(...)
+	// ✅ C8（MOD-INP）已兑现：动作门控（API-INP-001~007，IAnjiaoInputApi）+ T1 JOB-ACTION-TICK。
+	//    绑定 id = "ActionGate"；宿主 World 级 UTickableWorldSubsystem（地牢与地表同一 World，只有一份）。
+	//    LoadActionConfig 在 SEQ-BOOT 显式调用；缺行启动断言报 OPEN-0008/0016（GWT-INP-05）。
+	//    战斗态读数（API-INP-005）注入进程级 Save 会话（SetCombatReadout）⇒ CanSaveNow 闸门兑现（GWT-SAV-11）。
+	//    成长组件（MOD-CLS）是 Actor 级，随角色 Pawn 生成（创建链 B15）；本批经装配根挂采集/移动组件。
 	// ⛔ 接缝 C9（MOD-BLD/MOD-FOOD）：设施调度/食谱腐坏 → ANJIAO_BIND_API_WORLD(...)
 	// ⛔ 接缝 C10（MOD-ECO/MOD-MGC）：生态结算/法术增益位 → ANJIAO_BIND_API_WORLD(...)
 	// ⛔ 接缝 C11（MOD-ECON/MOD-DUN）：定价交易/地牢撤离（冻结项零代码）→ ANJIAO_BIND_API_WORLD(...)
@@ -120,6 +126,33 @@ void AnjiaoAssemblyRoot::AssembleWorld(UWorld* World)
 	Item->LoadItemConfig(); // SEQ-BOOT：物品配置一次成型；四组空列接缝被请求时断言报号（GWT-ITEM-07）。
 	ANJIAO_BIND_API_WORLD(FName(TEXT("ItemService")), Item);
 
+	// C8：动作门控（World 级）+ T1 provider 注册 + 上游接缝注入（角色/物品/成长只读）。
+	UAnjiaoActionGateSubsystem* Gate = World->GetSubsystem<UAnjiaoActionGateSubsystem>();
+	checkf(Gate, TEXT("[Anjiao] AssembleWorld: UAnjiaoActionGateSubsystem missing — host whitelist broken (D-1)."));
+	Gate->SetClock(GI ? GI->GetSubsystem<UAnjiaoClockSubsystem>() : nullptr);
+	Gate->SetItemApi(Item); // 耐久只读（API-ITEM-012，准入损毁判定）
+	Gate->LoadActionConfig(); // SEQ-BOOT：动作配置一次成型；缺行启动断言报 OPEN-0008/0016（GWT-INP-05）。
+	ANJIAO_BIND_API_WORLD(FName(TEXT("ActionGate")), Gate);
+	if (UAnjiaoClockSubsystem* ClockForGate = GI ? GI->GetSubsystem<UAnjiaoClockSubsystem>() : nullptr)
+	{
+		// T1 JOB-ACTION-TICK provider（弱引用捕获，门控销毁自动失效；同 C4 压力 provider 手法）。
+		TWeakObjectPtr<UAnjiaoActionGateSubsystem> WeakGate(Gate);
+		FAnjiaoActionTickProvider ActionProvider;
+		ActionProvider.GetNextDue = [WeakGate]() -> int64
+		{
+			UAnjiaoActionGateSubsystem* G = WeakGate.Get();
+			return G ? G->GetNextActionDue() : MAX_int64;
+		};
+		ActionProvider.SettleTo = [WeakGate](int64 SimSeconds)
+		{
+			if (UAnjiaoActionGateSubsystem* G = WeakGate.Get())
+			{
+				G->SettleActionTo(SimSeconds);
+			}
+		};
+		ClockForGate->RegisterActionTickProvider(MoveTemp(ActionProvider));
+	}
+
 	// C7：面采集/回写桥（World 级）+ 注入进程级 Save 会话（桥在 Sim，Save 不依赖 Sim，B-3）。
 	UAnjiaoSaveWorldBridge* SaveBridge = World->GetSubsystem<UAnjiaoSaveWorldBridge>();
 	checkf(SaveBridge, TEXT("[Anjiao] AssembleWorld: UAnjiaoSaveWorldBridge missing — host whitelist broken (D-1)."));
@@ -128,12 +161,25 @@ void AnjiaoAssemblyRoot::AssembleWorld(UWorld* World)
 	{
 		if (UAnjiaoSaveSubsystem* Save = GI->GetSubsystem<UAnjiaoSaveSubsystem>())
 		{
-			Save->SetBridge(SaveBridge); // 收面/回填经桥（D-1/I-5）；战斗读数接缝归 C8（本批不注入）。
+			Save->SetBridge(SaveBridge); // 收面/回填经桥（D-1/I-5）。
+			// C8：战斗态读数注入（API-INP-005 → API-SAV-007 唯一闸门消费方，GWT-SAV-11）。
+			// 返回 true = 读数可用；bOutBlocksSave = 战斗态 bBlocksSave。门控销毁 ⇒ 返回 false ⇒ 保守拒绝 + 断言。
+			TWeakObjectPtr<UAnjiaoActionGateSubsystem> WeakGateForSave(Gate);
+			Save->SetCombatReadout([WeakGateForSave](bool& bOutBlocksSave) -> bool
+			{
+				UAnjiaoActionGateSubsystem* G = WeakGateForSave.Get();
+				if (!G)
+				{
+					return false; // 读数缺失 ⇒ CanSaveNow 保守拒绝 + Development 断言（C7 原口径）
+				}
+				bOutBlocksSave = G->GetCombatStateReadout().bBlocksSave;
+				return true;
+			});
 		}
 	}
 
 	UE_LOG(LogTemp, Log,
-		TEXT("[Anjiao] Assembly root (world '%s'): 6 API services bound (WorldIndex C3, CharacterPressure C4, CombatDice+CombatService C5, ItemService C6, SaveWorldBridge C7); C8~C11 seams remain at this single site (D-7)."),
+		TEXT("[Anjiao] Assembly root (world '%s'): 7 API services bound (WorldIndex C3, CharacterPressure C4, CombatDice+CombatService C5, ItemService C6, ActionGate C8, SaveWorldBridge C7); combat readout injected; C9~C11 seams remain at this single site (D-7)."),
 		*GetNameSafe(World));
 }
 

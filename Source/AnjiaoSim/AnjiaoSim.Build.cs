@@ -11,6 +11,11 @@ public class AnjiaoSim : ModuleRules
 	{
 		PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
 
+		// C8：禁用 unity 合并。测试文件（Private/Tests/*.cpp）各自用匿名命名空间承载夹具
+		// （Flags/MakeFixtureCfg/FAnjiaoTestClockHost 等），unity 把多文件并到同一翻译单元会致符号重定义。
+		// 每个测试文件本就是独立翻译单元（匿名命名空间是惯用法），独立编译消除冲突；生产代码不受影响。
+		bUseUnity = false;
+
 		PublicDependencyModuleNames.AddRange(new string[]
 		{
 			"Core",

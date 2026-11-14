@@ -8,6 +8,8 @@
 #include "Character/AnjiaoCharacterComponent.h"
 #include "Item/AnjiaoItemSubsystem.h"
 #include "Combat/AnjiaoCombatSubsystem.h"
+#include "Input/AnjiaoActionGateSubsystem.h"
+#include "Progression/AnjiaoProgressionComponent.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 
@@ -35,6 +37,15 @@ void UAnjiaoSaveWorldBridge::Initialize(FSubsystemCollectionBase& Collection)
 	Item = World->GetSubsystem<UAnjiaoItemSubsystem>();
 	Combat = World->GetSubsystem<UAnjiaoCombatSubsystem>();
 	WorldIndex = World->GetSubsystem<UAnjiaoWorldIndexSubsystem>();
+	ActionGate = World->GetSubsystem<UAnjiaoActionGateSubsystem>(); // C8 #17 SEC-INP
+	// C8 #16 SEC-CLS：成长组件是 Actor 级，经主角色取（创建链 B15 生成时标记 bPrimary）。
+	if (UAnjiaoPressureTickService* P = Pressure.Get())
+	{
+		if (UAnjiaoCharacterComponent* Char = P->GetPrimaryCharacter())
+		{
+			Progression = Char->GetOwner()->FindComponentByClass<UAnjiaoProgressionComponent>();
+		}
+	}
 }
 
 void UAnjiaoSaveWorldBridge::Deinitialize()
@@ -44,6 +55,8 @@ void UAnjiaoSaveWorldBridge::Deinitialize()
 	Item = nullptr;
 	Combat = nullptr;
 	WorldIndex = nullptr;
+	ActionGate = nullptr;
+	Progression = nullptr;
 	Super::Deinitialize();
 }
 
@@ -89,7 +102,19 @@ void UAnjiaoSaveWorldBridge::CollectSlot(FAnjiaoSaveSlot& OutSlot, bool& bOutHas
 		OutSlot.WorldState.ExploredChunks = WI->GetExploredChunks();
 	}
 
-	// #13/#14（设施/料理，C9）、#15 RUN-ECO-POPULATION（种群，C10）、#16/#17（成长/门控，C8）、
+	// #16 SEC-CLS（成长面，C8 MOD-CLS；经主角色成长组件）。
+	if (UAnjiaoProgressionComponent* Prog = Progression.Get())
+	{
+		OutSlot.ClsProgression = Prog->GetProgression();
+	}
+
+	// #17 SEC-INP（门控面，C8 MOD-INP；World 级门控子系统）。
+	if (UAnjiaoActionGateSubsystem* G = ActionGate.Get())
+	{
+		OutSlot.InpActionGate = G->GetGate();
+	}
+
+	// #13/#14（设施/料理，C9）、#15 RUN-ECO-POPULATION（种群，C10）、
 	// #18（法术/增益，C10）、#19（经济，C11 冻结）、#20/#21（唯一/地牢，C11）：
 	// 本批无 writer 宿主 ⇒ 保持 FAnjiaoSaveSlot 默认声明零值（L3：不造写入方、不猜进度）。
 	// header 由 MOD-SAV 另行盖章（本桥不碰 header）。
@@ -143,7 +168,19 @@ bool UAnjiaoSaveWorldBridge::RestoreSlot(const FAnjiaoSaveSlot& InSlot)
 		}
 	}
 
-	// #13/#14/#16~#21：本批无 writer 宿主 ⇒ 回填留接缝（C8~C11 实装时经各自子系统恢复）。
+	// #16 SEC-CLS：成长面回填（派生量零回填，读档后现算；OnceXpKeys/FeatureUses 逐字恢复）。
+	if (UAnjiaoProgressionComponent* Prog = Progression.Get())
+	{
+		Prog->RestoreFromSave(InSlot.ClsProgression);
+	}
+
+	// #17 SEC-INP：门控面回填（读档后从 IDLE 起；冷却截止逐字恢复；战斗态由锚点现算）。
+	if (UAnjiaoActionGateSubsystem* G = ActionGate.Get())
+	{
+		G->RestoreFromSave(InSlot.InpActionGate);
+	}
+
+	// #13/#14/#18~#21：本批无 writer 宿主 ⇒ 回填留接缝（C9~C11 实装时经各自子系统恢复）。
 	// 这些面在档里有值（迁移补的声明零值或旧档进度），但本批不造写入方（L3）；
 	// 待 owning 批次实装后，在此补对应 Restore 调用（同 #1~#12 手法）。
 	return true;
@@ -185,6 +222,20 @@ bool UAnjiaoSaveWorldBridge::ValidateRestored(const FAnjiaoSaveSlot& InSlot) con
 	{
 		return false; // 发号器未领先最大实例号 ⇒ 读档后会撞号
 	}
+
+	// C8 #17 SEC-INP 自洽：读档后无进行中动作（ExecEnd 必为哨兵，战斗中禁止存档）；
+	// 冷却截止与锚点是绝对秒（≥ −1 哨兵）；战斗态不落状态位（派生）。
+	if (!InSlot.InpActionGate.ActiveActionRowId.IsNone() || InSlot.InpActionGate.ExecEndSimSeconds != -1)
+	{
+		return false; // 存档时必为非战斗态 ⇒ 无进行中执行窗口
+	}
+	for (const TPair<FName, int64>& P : InSlot.InpActionGate.CooldownEndByAction)
+	{
+		if (P.Value < -1)
+		{
+			return false; // 冷却截止绝对秒不得越界（−1 = 无限制哨兵）
+		}
+	}
 	return true;
 }
 
@@ -192,12 +243,15 @@ bool UAnjiaoSaveWorldBridge::ValidateRestored(const FAnjiaoSaveSlot& InSlot) con
 
 #if WITH_DEV_AUTOMATION_TESTS
 void UAnjiaoSaveWorldBridge::InitializeForTest(UAnjiaoClockSubsystem* InClock, UAnjiaoPressureTickService* InPressure,
-	UAnjiaoItemSubsystem* InItem, UAnjiaoCombatSubsystem* InCombat, UAnjiaoWorldIndexSubsystem* InWorldIndex)
+	UAnjiaoItemSubsystem* InItem, UAnjiaoCombatSubsystem* InCombat, UAnjiaoWorldIndexSubsystem* InWorldIndex,
+	UAnjiaoActionGateSubsystem* InGate, UAnjiaoProgressionComponent* InProgression)
 {
 	Clock = InClock;
 	Pressure = InPressure;
 	Item = InItem;
 	Combat = InCombat;
 	WorldIndex = InWorldIndex;
+	ActionGate = InGate;
+	Progression = InProgression;
 }
 #endif
