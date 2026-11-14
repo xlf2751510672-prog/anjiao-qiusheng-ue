@@ -22,6 +22,7 @@ class UAnjiaoFacilitySubsystem;
 class UAnjiaoFoodSubsystem;
 class UAnjiaoEcoSubsystem;
 class UAnjiaoMagicSubsystem;
+class UAnjiaoDungeonSubsystem;
 
 UCLASS()
 class ANJIAOSIM_API UAnjiaoSaveWorldBridge : public UWorldSubsystem, public IAnjiaoSaveBridge
@@ -45,7 +46,8 @@ public:
 		UAnjiaoItemSubsystem* InItem, UAnjiaoCombatSubsystem* InCombat, UAnjiaoWorldIndexSubsystem* InWorldIndex,
 		UAnjiaoActionGateSubsystem* InGate = nullptr, UAnjiaoProgressionComponent* InProgression = nullptr,
 		UAnjiaoFacilitySubsystem* InFacility = nullptr, UAnjiaoFoodSubsystem* InFood = nullptr,
-		UAnjiaoEcoSubsystem* InEco = nullptr, UAnjiaoMagicSubsystem* InMagic = nullptr);
+		UAnjiaoEcoSubsystem* InEco = nullptr, UAnjiaoMagicSubsystem* InMagic = nullptr,
+		UAnjiaoDungeonSubsystem* InDungeon = nullptr);
 #endif
 
 private:
@@ -61,4 +63,5 @@ private:
 	TWeakObjectPtr<UAnjiaoFoodSubsystem> Food;         // World 级（C9 #14 SEC-FOOD）
 	TWeakObjectPtr<UAnjiaoEcoSubsystem> Eco;           // World 级（C10 #15 RUN-ECO-POPULATION）
 	TWeakObjectPtr<UAnjiaoMagicSubsystem> Magic;       // World 级（C10 #18 SEC-MGC）
+	TWeakObjectPtr<UAnjiaoDungeonSubsystem> Dungeon;   // World 级（C11 #20 SEC-UNIQUE 首通鲸尸 / #21 SEC-DUN）
 };

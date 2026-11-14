@@ -14,6 +14,7 @@
 #include "Food/AnjiaoFoodSubsystem.h"
 #include "Eco/AnjiaoEcoSubsystem.h"
 #include "Magic/AnjiaoMagicSubsystem.h"
+#include "Dungeon/AnjiaoDungeonSubsystem.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 
@@ -46,6 +47,7 @@ void UAnjiaoSaveWorldBridge::Initialize(FSubsystemCollectionBase& Collection)
 	Food = World->GetSubsystem<UAnjiaoFoodSubsystem>();         // C9 #14 SEC-FOOD
 	Eco = World->GetSubsystem<UAnjiaoEcoSubsystem>();           // C10 #15 RUN-ECO-POPULATION
 	Magic = World->GetSubsystem<UAnjiaoMagicSubsystem>();       // C10 #18 SEC-MGC
+	Dungeon = World->GetSubsystem<UAnjiaoDungeonSubsystem>();   // C11 #20 SEC-UNIQUE 首通鲸尸 / #21 SEC-DUN
 	// C8 #16 SEC-CLS：成长组件是 Actor 级，经主角色取（创建链 B15 生成时标记 bPrimary）。
 	if (UAnjiaoPressureTickService* P = Pressure.Get())
 	{
@@ -69,6 +71,7 @@ void UAnjiaoSaveWorldBridge::Deinitialize()
 	Food = nullptr;
 	Eco = nullptr;
 	Magic = nullptr;
+	Dungeon = nullptr;
 	Super::Deinitialize();
 }
 
@@ -150,7 +153,20 @@ void UAnjiaoSaveWorldBridge::CollectSlot(FAnjiaoSaveSlot& OutSlot, bool& bOutHas
 		Mg->ExportState(OutSlot.SpellSlots, OutSlot.BuffSlots);
 	}
 
-	// #19（经济，C11 冻结）、#20/#21（唯一/地牢，C11）：本批无 writer 宿主 ⇒ 保持默认声明零值（L3）。
+	// #19 SEC-ECON（🧊 C11 冻结保留）：MOD-ECON 定价/交易全派生零 RUN 态，关系面落盘值中立
+	// （好感 2/欠费 0/账单哨兵/各键集空，由 MOD-SAV 迁移盖章）；本桥不采集（冻结面零代码，ADR-S-0019 D-1）。
+
+	// #21 SEC-DUN（实例 + 保险，C11 MOD-DUN）+ #20 SEC-UNIQUE 的 MOD-DUN 份（首通/鲸尸）。
+	if (UAnjiaoDungeonSubsystem* Dun = Dungeon.Get())
+	{
+		Dun->ExportState(OutSlot.DunInstance, OutSlot.DunInsurance,
+			OutSlot.UniqueMarks.DungeonFirstClearKeys, OutSlot.UniqueMarks.WhaleEventCount);
+	}
+	// #20 SEC-UNIQUE 的 MOD-ITEM 份（唯一清单 AcquiredUniqueRowIds，writer MOD-ITEM；一面两 writer 分字段）。
+	if (UAnjiaoItemSubsystem* It = Item.Get())
+	{
+		It->ExportUniqueMarks(OutSlot.UniqueMarks.AcquiredUniqueRowIds);
+	}
 	// header 由 MOD-SAV 另行盖章（本桥不碰 header）。
 }
 
@@ -247,7 +263,22 @@ bool UAnjiaoSaveWorldBridge::RestoreSlot(const FAnjiaoSaveSlot& InSlot)
 		Mg->ImportState(MoveTemp(Slots), MoveTemp(Buffs));
 	}
 
-	// #19~#21：本批无 writer 宿主 ⇒ 回填留接缝（C11 实装时经各自子系统恢复）。
+	// #19 SEC-ECON（🧊 C11 冻结保留）：关系面落盘值中立，MOD-ECON 零 RUN 态 ⇒ 无回填（冻结面零代码）。
+
+	// #21 SEC-DUN + #20 SEC-UNIQUE 的 MOD-DUN 份（首通/鲸尸）回填。
+	if (UAnjiaoDungeonSubsystem* Dun = Dungeon.Get())
+	{
+		FAnjiaoDunInstance DunInst = InSlot.DunInstance;
+		FAnjiaoDunInsurance DunIns = InSlot.DunInsurance;
+		TArray<FName> FirstClearKeys = InSlot.UniqueMarks.DungeonFirstClearKeys;
+		Dun->ImportState(MoveTemp(DunInst), MoveTemp(DunIns), MoveTemp(FirstClearKeys), InSlot.UniqueMarks.WhaleEventCount);
+	}
+	// #20 SEC-UNIQUE 的 MOD-ITEM 份（唯一清单）回填（writer MOD-ITEM，逐字恢复只增不减）。
+	if (UAnjiaoItemSubsystem* It = Item.Get())
+	{
+		TArray<FName> Acquired = InSlot.UniqueMarks.AcquiredUniqueRowIds;
+		It->ImportUniqueMarks(MoveTemp(Acquired));
+	}
 	return true;
 }
 
@@ -361,6 +392,31 @@ bool UAnjiaoSaveWorldBridge::ValidateRestored(const FAnjiaoSaveSlot& InSlot) con
 			return false;
 		}
 	}
+
+	// C11 #21 SEC-DUN 域校验：层序 0–3、入场时刻/涨价窗口 ≥ −1 哨兵、参保件数 0–2 且与登记件长度一致、
+	// 死亡递增计数非负（派生量零入档，GWT-DUN-01）。
+	if (InSlot.DunInstance.CurrentLayer < 0 || InSlot.DunInstance.CurrentLayer > 3)
+	{
+		return false;
+	}
+	if (InSlot.DunInstance.ExpeditionStartSimSeconds < -1 || InSlot.DunInsurance.DeathSurchargeDeadlineSimSeconds < -1)
+	{
+		return false;
+	}
+	if (InSlot.DunInsurance.InsuredCount < 0 || InSlot.DunInsurance.InsuredCount > 2 ||
+		InSlot.DunInsurance.InsuredCount != InSlot.DunInsurance.InsuredEquipment.Num())
+	{
+		return false; // 参保件数冗余校验（≠ 即断言，72 §2.2）。
+	}
+	if (InSlot.DunInsurance.SimpleDeathCount < 0)
+	{
+		return false;
+	}
+	// C11 #20 SEC-UNIQUE 域校验：鲸尸次数非负（首通键集/唯一清单只增不减，无负值语义）。
+	if (InSlot.UniqueMarks.WhaleEventCount < 0)
+	{
+		return false;
+	}
 	return true;
 }
 
@@ -371,7 +427,7 @@ void UAnjiaoSaveWorldBridge::InitializeForTest(UAnjiaoClockSubsystem* InClock, U
 	UAnjiaoItemSubsystem* InItem, UAnjiaoCombatSubsystem* InCombat, UAnjiaoWorldIndexSubsystem* InWorldIndex,
 	UAnjiaoActionGateSubsystem* InGate, UAnjiaoProgressionComponent* InProgression,
 	UAnjiaoFacilitySubsystem* InFacility, UAnjiaoFoodSubsystem* InFood,
-	UAnjiaoEcoSubsystem* InEco, UAnjiaoMagicSubsystem* InMagic)
+	UAnjiaoEcoSubsystem* InEco, UAnjiaoMagicSubsystem* InMagic, UAnjiaoDungeonSubsystem* InDungeon)
 {
 	Clock = InClock;
 	Pressure = InPressure;
@@ -384,5 +440,6 @@ void UAnjiaoSaveWorldBridge::InitializeForTest(UAnjiaoClockSubsystem* InClock, U
 	Food = InFood;
 	Eco = InEco;
 	Magic = InMagic;
+	Dungeon = InDungeon;
 }
 #endif

@@ -114,4 +114,12 @@ public:
 	// ---- 事件订阅口（唯一发布点 MOD-SAV） ----
 	virtual FAnjiaoSlotWrittenSignature& OnSlotWritten() = 0;
 	virtual FAnjiaoSaveFaultSignature& OnSaveFault() = 0;
+
+	// ---- 会话只读口（C11 MOD-DUN 死亡流程消费；非编号 API-SAV-*，不预占号段 L10） ----
+
+	/** 当前会话难度（读档时缓存 header.Difficulty；未读/写任何槽默认硬核保守）。 */
+	virtual EAnjiaoDifficulty GetCurrentDifficulty() const = 0;
+
+	/** 最近自动档槽 ID（可用 ∧ 非终结自动槽中概要日序最大者；无 ⇒ 0。简单模式 LOAD_RECENT 消费）。 */
+	virtual int32 GetMostRecentAutoSlotId() const = 0;
 };

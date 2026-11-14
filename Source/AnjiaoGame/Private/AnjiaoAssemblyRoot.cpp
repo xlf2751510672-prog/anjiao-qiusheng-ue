@@ -16,6 +16,8 @@
 #include "Food/AnjiaoFoodSubsystem.h"
 #include "Eco/AnjiaoEcoSubsystem.h"
 #include "Magic/AnjiaoMagicSubsystem.h"
+#include "Economy/AnjiaoEconomySubsystem.h"
+#include "Dungeon/AnjiaoDungeonSubsystem.h"
 #include "Character/AnjiaoCharacterComponent.h"
 #include "Combat/AnjiaoDamageableComponent.h"
 #include "AnjiaoSaveSubsystem.h"
@@ -108,7 +110,10 @@ void AnjiaoAssemblyRoot::AssembleWorld(UWorld* World)
 	//    LoadXxxConfig 在 SEQ-BOOT 显式调用；缺行启动断言报 OPEN-0008/0021/0229（GWT-ECO-06/GWT-MGC-06）。
 	//    尸体结算订阅 EVT-ITEM-004（Settler=MOD-ECO）；料理增益经 BuffRequestSink → API-MGC-012 唯一入料口。
 	//    失温后果经 THERMAL-* 已决行（OPEN-0229，ADR-0028 第 9 条）；日结算经时钟 provider 钩子（S2/S5，零新 JOB）。
-	// ⛔ 接缝 C11（MOD-ECON/MOD-DUN）：定价交易/地牢撤离（冻结项零代码）→ ANJIAO_BIND_API_WORLD(...)
+	// ✅ C11（MOD-ECON/MOD-DUN）已兑现：定价交易（进程级 EconomyService，🧊 冻结面零代码）+ 地牢撤离（World 级 DungeonService）。
+	//    LoadXxxConfig 在 SEQ-BOOT 显式调用；缺行启动断言报 OPEN-0008/0203（GWT-ECON-10/GWT-DUN-05）。
+	//    经济零 RUN 态（定价/交易全派生）；地牢持实例/保险/唯一性首通鲸尸，零新 JOB/EXP（全事件驱动）。
+	// ⛔ 接缝 C12（MOD-UI）：只读 HUD 与意图 + 五链贯通验收 → ANJIAO_BIND_API_WORLD(...)
 	// ============================================================================
 	checkf(World, TEXT("[Anjiao] AssembleWorld: World host is null (D-7)."));
 
@@ -366,6 +371,59 @@ void AnjiaoAssemblyRoot::AssembleWorld(UWorld* World)
 		ClockForFacility->RegisterDailySettleProvider(MoveTemp(C10DailyProvider));
 	}
 
+	// C11：MOD-ECON 定价交易（进程级，照模块卡 30 §4；🧊 冻结面零代码，只保留定价/交易/黑市/金币转交）。
+	// 宿主 GameInstance 级（跨 World 不销毁以保跨地牢连续）；LoadEconConfig 在 SEQ-BOOT 显式调用。
+	UAnjiaoEconomySubsystem* Economy = GI ? GI->GetSubsystem<UAnjiaoEconomySubsystem>() : nullptr;
+	checkf(Economy, TEXT("[Anjiao] AssembleWorld: UAnjiaoEconomySubsystem missing — host whitelist broken (D-2)."));
+	Economy->SetClock(ClockForFacility);
+	Economy->SetContentApi(GI ? GI->GetSubsystem<UAnjiaoContentSubsystem>() : nullptr);
+	Economy->SetItemApi(Item);
+	if (UAnjiaoCharacterComponent* PrimaryCharForEcon = Pressure->GetPrimaryCharacter())
+	{
+		Economy->SetCharacterApi(PrimaryCharForEcon);
+	}
+	if (Combat != nullptr)
+	{
+		const TSharedRef<FAnjiaoDiceService> DiceRefForEcon = Combat->GetDiceService();
+		Economy->SetDiceApi(&DiceRefForEcon.Get()); // 黑市被骗骰 SAMPLING 域（INV-01）。
+	}
+	Economy->SetBackpackContainer(FName(TEXT("BAG-MAIN"))); // 买入入包目标（创建链 B15 约定）。
+	Economy->LoadEconConfig(); // SEQ-BOOT：经济配置一次成型；缺 PRICE-* 行启动断言报 OPEN-0008（GWT-ECON-10）。
+	ANJIAO_BIND_API_PROCESS(FName(TEXT("EconomyService")), Economy);
+
+	// C11：MOD-DUN 地牢撤离（World 级；实例/保险/唯一性首通鲸尸 writer，零新 JOB/EXP，全事件驱动）。
+	UAnjiaoDungeonSubsystem* Dungeon = World->GetSubsystem<UAnjiaoDungeonSubsystem>();
+	checkf(Dungeon, TEXT("[Anjiao] AssembleWorld: UAnjiaoDungeonSubsystem missing — host whitelist broken (D-1)."));
+	Dungeon->SetClock(ClockForFacility);
+	Dungeon->SetContentApi(GI ? GI->GetSubsystem<UAnjiaoContentSubsystem>() : nullptr);
+	Dungeon->SetItemApi(Item);
+	Dungeon->SetInputApi(Gate); // 战斗态只读 API-INP-005（撤离闸门，不自持）。
+	if (UAnjiaoCharacterComponent* PrimaryCharForDun = Pressure->GetPrimaryCharacter())
+	{
+		Dungeon->SetCharacterApi(PrimaryCharForDun);
+		Dungeon->SetCharacterIdentity(FName(TEXT("PLAYER")), 1);
+		if (UAnjiaoDamageableComponent* DmgForDun = PrimaryCharForDun->GetOwner()->FindComponentByClass<UAnjiaoDamageableComponent>())
+		{
+			Dungeon->SetDamageableApi(DmgForDun); // 死亡回满经 API-CHT-005（INV-02）+ 订阅 EVT-CHT-002。
+		}
+		if (UAnjiaoProgressionComponent* ProgForDun = PrimaryCharForDun->GetOwner()->FindComponentByClass<UAnjiaoProgressionComponent>())
+		{
+			Dungeon->SetClsApi(ProgForDun); // 层首通一次性 XP 经 API-CLS-002 GrantXpOnce。
+		}
+	}
+	if (Combat != nullptr)
+	{
+		const TSharedRef<FAnjiaoDiceService> DiceRefForDun = Combat->GetDiceService();
+		Dungeon->SetDiceApi(&DiceRefForDun.Get()); // 种子 GENERATION / 掉落 LOOT / 死亡丢物 SAMPLING（INV-01）。
+	}
+	if (GI != nullptr)
+	{
+		Dungeon->SetSaveApi(GI->GetSubsystem<UAnjiaoSaveSubsystem>()); // 进出地牢存档请求 + 难度/最近自动档读口。
+	}
+	Dungeon->SetBackpackContainer(FName(TEXT("BAG-MAIN"))); // 战利品入包目标（创建链 B15 约定）。
+	Dungeon->LoadDunConfig(); // SEQ-BOOT：地牢配置一次成型；缺 INS-* 行启动断言报 OPEN-0203（GWT-DUN-05）。
+	ANJIAO_BIND_API_WORLD(FName(TEXT("DungeonService")), Dungeon);
+
 	// C7：面采集/回写桥（World 级）+ 注入进程级 Save 会话（桥在 Sim，Save 不依赖 Sim，B-3）。
 	UAnjiaoSaveWorldBridge* SaveBridge = World->GetSubsystem<UAnjiaoSaveWorldBridge>();
 	checkf(SaveBridge, TEXT("[Anjiao] AssembleWorld: UAnjiaoSaveWorldBridge missing — host whitelist broken (D-1)."));
@@ -392,7 +450,7 @@ void AnjiaoAssemblyRoot::AssembleWorld(UWorld* World)
 	}
 
 	UE_LOG(LogTemp, Log,
-		TEXT("[Anjiao] Assembly root (world '%s'): 11 API services bound (WorldIndex C3, CharacterPressure C4, CombatDice+CombatService C5, ItemService C6, ActionGate C8, FacilityService+FoodService C9, EcoService+MagicService C10, SaveWorldBridge C7); combat readout + daily settle providers (S2/S3/S5/S6) + buff request sink injected; C11 seams remain at this single site (D-7)."),
+		TEXT("[Anjiao] Assembly root (world '%s'): 13 API services bound (WorldIndex C3, CharacterPressure C4, CombatDice+CombatService C5, ItemService C6, ActionGate C8, FacilityService+FoodService C9, EcoService+MagicService C10, EconomyService+DungeonService C11, SaveWorldBridge C7); combat readout + daily settle providers (S2/S3/S5/S6) + buff request sink injected; C12 seam remains at this single site (D-7)."),
 		*GetNameSafe(World));
 }
 

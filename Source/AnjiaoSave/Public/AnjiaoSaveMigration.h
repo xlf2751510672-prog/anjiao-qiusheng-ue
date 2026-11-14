@@ -10,8 +10,8 @@
 
 namespace AnjiaoSaveMigration
 {
-	/** 当前构建版本（B15 起 = 9；只进不退，ADR-S-0013 D-1）。 */
-	inline constexpr int32 CurrentSchemaVersion = 9;
+	/** 当前构建版本（C11 起 = 10；只进不退，ADR-S-0013 D-1）。 */
+	inline constexpr int32 CurrentSchemaVersion = 10;
 
 	/**
 	 * 逐级迁移入口（API-SAV-008 的实现体）：从 FromVersion 顺序升到 CurrentSchemaVersion。
@@ -21,7 +21,7 @@ namespace AnjiaoSaveMigration
 	 */
 	ANJIAOSAVE_API EAnjiaoMigrateOutcome MigrateToCurrent(FAnjiaoSaveSlot& InOutSlot, int32 FromVersion);
 
-	// ---- 八级纯函数（15 §2.4 逐字；每级末盖 header + 该级新增面的冗余副本） ----
+	// ---- 九级纯函数（15 §2.4 逐字；每级末盖 header + 该级新增面的冗余副本） ----
 
 	/** v1→v2（B8）：补 #13 SEC-FACILITY（四节点空集 + 设施发号器声明初值）/ #14 SEC-FOOD（两节点空集）。 */
 	EAnjiaoMigrateOutcome Migrate_v1_to_v2(FAnjiaoSaveSlot& Slot);
@@ -46,4 +46,7 @@ namespace AnjiaoSaveMigration
 
 	/** v8→v9（B15）：补 #3 SEC-CHR-ATTR 的 HitDiceSpent=0（一颗没用过；#3 无版本副本，只盖 header）。 */
 	EAnjiaoMigrateOutcome Migrate_v8_to_v9(FAnjiaoSaveSlot& Slot);
+
+	/** v9→v10（C11）：补 #21 SEC-DUN 保险的 SimpleDeathCount=0（简单模式死亡递增计数，ADR-S-0020 D-3 已决字段补齐）。 */
+	EAnjiaoMigrateOutcome Migrate_v9_to_v10(FAnjiaoSaveSlot& Slot);
 }

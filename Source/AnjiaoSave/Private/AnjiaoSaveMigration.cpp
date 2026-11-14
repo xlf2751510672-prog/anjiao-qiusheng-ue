@@ -188,6 +188,20 @@ namespace AnjiaoSaveMigration
 		return EAnjiaoMigrateOutcome::OK;
 	}
 
+	// ---------------------------------------------------------------- v9→v10（C11：简单模式死亡递增计数）
+
+	EAnjiaoMigrateOutcome Migrate_v9_to_v10(FAnjiaoSaveSlot& Slot)
+	{
+		// #21 SEC-DUN 保险加 SimpleDeathCount：补 0（声明零值 = 一次没死过；ADR-S-0020 D-3 已决「递增计数事实落
+		// RUN-DUN-INSURANCE 侧」，72 §2.2 原漏列，C11 按已决 ADR 补齐）。
+		// 红线：不得按金币/物品反推死亡次数（凭空造死亡）；不得补非 0 值；惩罚千分比是派生量不入档
+		//       （基础 20%/步长 10% 经 AnjiaoDunRules::DeathPenaltyPermilleOf 现算）。#21 保险有版本副本，盖章。
+		Slot.DunInsurance.SimpleDeathCount = 0;
+		StampHeader(Slot, 10);
+		Slot.DunInsurance.SchemaVersion = 10;
+		return EAnjiaoMigrateOutcome::OK;
+	}
+
 	// ---------------------------------------------------------------- 逐级入口
 
 	EAnjiaoMigrateOutcome MigrateToCurrent(FAnjiaoSaveSlot& InOutSlot, int32 FromVersion)
@@ -219,6 +233,7 @@ namespace AnjiaoSaveMigration
 			case 6: Outcome = Migrate_v6_to_v7(InOutSlot); break;
 			case 7: Outcome = Migrate_v7_to_v8(InOutSlot); break;
 			case 8: Outcome = Migrate_v8_to_v9(InOutSlot); break;
+			case 9: Outcome = Migrate_v9_to_v10(InOutSlot); break;
 			default:
 				// 某级函数缺失 ⇒ FAILED（调用方断言报「从 vN 到 vN+1 缺迁移」，GWT-SAV-03）。
 				return EAnjiaoMigrateOutcome::FAILED;

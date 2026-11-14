@@ -276,6 +276,12 @@ double UAnjiaoCharacterComponent::ApplyGoldDelta(double Delta, FName CauseId)
 	return NewBalance;
 }
 
+double UAnjiaoCharacterComponent::GetGoldBalance() const
+{
+	// API-CHR-015 余额读数（只读；C11 交易/保费前置验足额用）。金币唯一 writer 仍是 ApplyGoldDelta。
+	return Attributes.GoldBalance;
+}
+
 FAnjiaoHitDieOutcome UAnjiaoCharacterComponent::SpendHitDie()
 {
 	FAnjiaoHitDieOutcome Out;

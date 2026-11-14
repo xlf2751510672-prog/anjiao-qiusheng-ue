@@ -106,6 +106,19 @@ public:
 	const FAnjiaoSpoilageBindings& GetSpoilageBindings() const { return Spoilage; }
 	const FAnjiaoItemPresets& GetPresets() const { return Presets; }
 
+	/**
+	 * 唯一清单只读口（C11 兑现 C6/C7 接缝；RUN-UNIQUE-MARKS.AcquiredUniqueRowIds，writer MOD-ITEM，
+	 * ADR-S-0020 D-6 一面两 writer）。MOD-DUN 掉落去重只读它；全存档限 1 件由 AcquireItem 入包守卫。
+	 */
+	virtual const TArray<FName>& GetAcquiredUniqueRowIds() const override { return AcquiredUniqueRowIds; }
+
+	/** 实例清单接口读口（C11；经济卖出验件 / 地牢收益基数与死亡丢物只读）。 */
+	virtual const FAnjiaoItemInstances& GetItemInstances() const override { return Instances; }
+
+	/** 唯一清单存档采集/回填（#20 SEC-UNIQUE 的 MOD-ITEM 份；存档桥调用，只增不减逐字恢复）。 */
+	void ExportUniqueMarks(TArray<FName>& OutAcquired) const { OutAcquired = AcquiredUniqueRowIds; }
+	void ImportUniqueMarks(TArray<FName>&& InAcquired) { AcquiredUniqueRowIds = MoveTemp(InAcquired); }
+
 	/** 超重扣体力标记位（供 JOB-PRESSURE-TICK 经 API-CHR-009 读；本模块不自起周期，SM-ENCUMBRANCE）。 */
 	bool IsOverloadVigorDrainActive() const { return bOverloadDrain; }
 
@@ -220,6 +233,13 @@ private:
 	FAnjiaoEquipped Equipped;
 	FAnjiaoSpoilageBindings Spoilage;
 	FAnjiaoItemPresets Presets;
+
+	/**
+	 * 唯一清单（C11；RUN-UNIQUE-MARKS.AcquiredUniqueRowIds，writer MOD-ITEM，ADR-S-0020 D-6）。
+	 * 「唯一」稀有度装备已获取行 ID 集（只增不减，支撑全存档限 1 件）；入包时登记，存档桥采集回填。
+	 * 与 MOD-DUN 的首通/鲸尸字段同属 #20 SEC-UNIQUE 一面（一面两 writer 分字段）。
+	 */
+	TArray<FName> AcquiredUniqueRowIds;
 
 	/** 配置视图（启动期一次成型）。 */
 	FAnjiaoItemCfgView Cfg;

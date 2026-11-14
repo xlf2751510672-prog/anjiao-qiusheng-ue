@@ -50,6 +50,9 @@ public:
 	/** API-CHR-015：金币 += Delta（唯一写入口；钳≥0；扣减致负断言不静默钳 0）。 */
 	virtual double ApplyGoldDelta(double Delta, FName CauseId) = 0;
 
+	/** API-CHR-015 余额读数（只读；交易/保费前置验足额用，C11 兑现「读 API-CHR-015 余额读数」）。 */
+	virtual double GetGoldBalance() const = 0;
+
 	/** API-CHR-016：短休消耗一颗生命骰（剩余=等级−已用 现算；不足→失败零副作用；恢复经 API-CHT-005 C5 接缝）。 */
 	virtual FAnjiaoHitDieOutcome SpendHitDie() = 0;
 

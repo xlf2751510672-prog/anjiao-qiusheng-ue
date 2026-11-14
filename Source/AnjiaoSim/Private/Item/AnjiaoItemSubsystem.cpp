@@ -347,6 +347,13 @@ int64 UAnjiaoItemSubsystem::AcquireItem(FName RowId, int32 Quantity, EAnjiaoQual
 	checkf(!ContainerRowId.IsNone(), TEXT("[Anjiao] API-ITEM-001: ContainerRowId required (no silent default backpack)."));
 	if (Row == nullptr || Quantity < 1 || ContainerRowId.IsNone()) { return 0; } // 捕获态守卫：零写入
 
+	// 唯一件去重守卫（C11；全存档限 1 件，↑ 需/11-world §6.2.1；writer MOD-ITEM，ADR-S-0020 D-6）。
+	// 已获取的唯一行再入包 ⇒ 拒绝（返回 0，不新建实例）；MOD-DUN 掉落侧亦只读此清单去重。
+	if (Row->Rarity == EAnjiaoRarity::UNIQUE && AcquiredUniqueRowIds.Contains(RowId))
+	{
+		return 0;
+	}
+
 	const bool bQualityAxis = HasQualityAxis(RowId);
 	const bool bDuraAxis = Row->BaseDura > 0;
 
@@ -389,6 +396,12 @@ int64 UAnjiaoItemSubsystem::AcquireItem(FName RowId, int32 Quantity, EAnjiaoQual
 	Entry.MaintNextDueSimSeconds = -1;
 	Entry.CoatingNextDueSimSeconds = -1;
 	Instances.Instances.Add(Entry);
+
+	// 唯一件获取登记（C11；只增不减，支撑全存档限 1 件；writer MOD-ITEM）。
+	if (Row->Rarity == EAnjiaoRarity::UNIQUE && !AcquiredUniqueRowIds.Contains(RowId))
+	{
+		AcquiredUniqueRowIds.Add(RowId);
+	}
 
 	FAnjiaoInventorySlot& Slot = FindOrAddContainer(ContainerRowId);
 	Slot.InstanceIds.Add(Entry.InstanceId);

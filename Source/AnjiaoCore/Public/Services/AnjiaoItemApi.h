@@ -57,6 +57,18 @@ public:
 
 	virtual FAnjiaoEncumbranceReadout GetEncumbranceReadout() const = 0;
 
+	/**
+	 * 唯一清单只读口（C11；RUN-UNIQUE-MARKS.AcquiredUniqueRowIds，writer MOD-ITEM，ADR-S-0020 D-6）。
+	 * MOD-DUN 掉落去重只读它（全存档限 1 件）；入包登记/守卫唯一在 API-ITEM-001。
+	 */
+	virtual const TArray<FName>& GetAcquiredUniqueRowIds() const = 0;
+
+	/**
+	 * 实例清单只读口（C11；RUN-ITEM-INSTANCE 逐件事实，writer MOD-ITEM）。
+	 * MOD-ECON 卖出验件 / MOD-DUN 收益基数与死亡丢物只读它；返回 const 引用零可写入口。
+	 */
+	virtual const FAnjiaoItemInstances& GetItemInstances() const = 0;
+
 	// ---- 槽位与穿脱（006~008、020） ----
 
 	/** API-ITEM-006：结构性校验（同槽不叠穿/双手占两槽/双持需轻量/盾只进副手/远程独立/戒指不可同件两副本）。 */

@@ -32,6 +32,7 @@ public:
 	virtual FAnjiaoArmorClassInputs GetArmorClassInputs() const override;
 	virtual void GrantDistributablePoints(int32 Delta, FName CauseId) override;
 	virtual double ApplyGoldDelta(double Delta, FName CauseId) override;
+	virtual double GetGoldBalance() const override;
 	virtual FAnjiaoHitDieOutcome SpendHitDie() override;
 	virtual void ResetHitDice() override;
 	virtual FAnjiaoPressureReadout GetPressureReadout(EAnjiaoPressureId PressureId) const override;

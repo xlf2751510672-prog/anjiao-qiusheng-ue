@@ -60,6 +60,20 @@ public:
 	/** 设置只读面（MOD-UI 读；writer 仍是 MOD-UI 经设置界面，本宿主只持文件缓存）。 */
 	const FAnjiaoSettings& GetSettings() const { return Settings; }
 
+	/**
+	 * 当前会话难度只读口（C11 MOD-DUN 死亡流程消费；读档时缓存 header.Difficulty，写档沿用）。
+	 * 难度真源在 RUN-SAVE-HEADER.Difficulty（创建链 B15 注入）；本宿主只缓存最近读/写槽的难度，零游戏状态。
+	 * 未读/写任何槽 ⇒ 默认硬核（与新自动槽默认一致，保守）。
+	 */
+	virtual EAnjiaoDifficulty GetCurrentDifficulty() const override { return CurrentDifficulty; }
+
+	/**
+	 * 最近自动档槽 ID 只读口（C11 MOD-DUN 简单模式 LOAD_RECENT 消费；API-SAV-004 读最近自动档）。
+	 * 以索引为准（GWT-SAV-04）：可用 ∧ 非终结的自动槽中概要日序最大者（同序取槽 ID 大者）；无 ⇒ 0。
+	 * 概要日序是显示副本（真源在槽内 SEC-CLOCK），选「最近」用概要即可（读档后以槽内为准）。
+	 */
+	virtual int32 GetMostRecentAutoSlotId() const override;
+
 	// ---- IAnjiaoSaveApi（API-SAV-001~010 + DAILY） ----
 	virtual bool RequestSave(EAnjiaoSaveTrigger Trigger, int64 IdempotencyKey) override;
 	virtual EAnjiaoMigrateOutcome Flush() override;
@@ -154,6 +168,9 @@ private:
 
 	/** 设置缓存（独立文件，不进迁移链）。 */
 	FAnjiaoSettings Settings;
+
+	/** 当前会话难度缓存（C11；读档时取 header.Difficulty，写档沿用；默认硬核保守，零游戏状态）。 */
+	EAnjiaoDifficulty CurrentDifficulty = EAnjiaoDifficulty::HARDCORE;
 
 	/** 存档根目录（绝对路径）。 */
 	FString SaveDirectory;

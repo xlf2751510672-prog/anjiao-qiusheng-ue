@@ -132,6 +132,14 @@ struct FAnjiaoDunInsurance
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Anjiao|Dungeon")
 	int32 InsuredCount = 0;
 
+	/**
+	 * 简单模式原地继续的死亡递增计数（事实，只增不减；↑ ADR-S-0020 D-3「递增计数事实落 RUN-DUN-INSURANCE 侧」）。
+	 * 惩罚千分比 = 基础 20% + 步长 10% × 本计数（API-DUN-004 CONTINUE_IN_PLACE，经 AnjiaoDunRules::DeathPenaltyPermilleOf）。
+	 * C11 补字段（72 §2.2 原漏列，按已决 ADR 补齐）⇒ schema_version 9→10 + Migrate_v9_to_v10 补 0。迁移补 0。
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Anjiao|Dungeon")
+	int32 SimpleDeathCount = 0;
+
 	/** 全局版本冗余校验副本。 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Anjiao|Dungeon")
 	int32 SchemaVersion = 0;

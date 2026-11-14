@@ -84,6 +84,7 @@ namespace
 		virtual FAnjiaoArmorClassInputs GetArmorClassInputs() const override { return FAnjiaoArmorClassInputs(); }
 		virtual void GrantDistributablePoints(int32, FName) override {}
 		virtual double ApplyGoldDelta(double, FName) override { return 0; }
+		virtual double GetGoldBalance() const override { return 0; }
 		virtual FAnjiaoHitDieOutcome SpendHitDie() override { return FAnjiaoHitDieOutcome(); }
 		virtual void ResetHitDice() override {}
 		virtual FAnjiaoPressureReadout GetPressureReadout(EAnjiaoPressureId Id) const override

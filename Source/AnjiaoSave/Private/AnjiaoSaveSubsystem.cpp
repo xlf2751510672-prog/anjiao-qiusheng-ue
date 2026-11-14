@@ -68,19 +68,19 @@ void UAnjiaoSaveSubsystem::BootSaveSession(const FString& SaveDir)
 	bBooted = true;
 	UE_LOG(LogTemp, Log,
 		TEXT("[Anjiao] Save session booted (SEQ-BOOT B6~B8, C7): dir=%s slots=%d schema=%d. ")
-		TEXT("Manifest self-check passed (21 sections + v1->v9 migrations); no progress loaded (boot lists only)."),
+		TEXT("Manifest self-check passed (21 sections + v1->v10 migrations); no progress loaded (boot lists only)."),
 		*SaveDirectory, IndexCache.Slots.Num(), CurrentSchemaVersion);
 }
 
 void UAnjiaoSaveSubsystem::ValidateManifest() const
 {
 	// B6 三件套（D-3）：21 面各有载荷节点（FAnjiaoSaveSlot 的 UPROPERTY）+ writer（清单登记）+ 迁移函数。
-	// 载荷节点完备性：FAnjiaoSaveSlot 含 21 面字段（编译期形状保证）；此处校验迁移链 v1→v9 每级函数在位。
+	// 载荷节点完备性：FAnjiaoSaveSlot 含 21 面字段（编译期形状保证）；此处校验迁移链 v1→v10 每级函数在位。
 	// 用一个空槽走全链：任一级缺失 ⇒ MigrateToCurrent 返回 FAILED ⇒ 断言报面名与版本号（GWT-SAV-03）。
 	FAnjiaoSaveSlot Probe;
 	const EAnjiaoMigrateOutcome Outcome = MigrateToCurrent(Probe, 1);
 	checkf(Outcome == EAnjiaoMigrateOutcome::OK,
-		TEXT("[Anjiao] SEQ-BOOT B6: migration chain v1->v9 incomplete (outcome=%d) — ")
+		TEXT("[Anjiao] SEQ-BOOT B6: migration chain v1->v10 incomplete (outcome=%d) — ")
 		TEXT("a section lacks its Migrate_vN_to_vN+1 (GWT-SAV-03 three-piece manifest)."),
 		static_cast<int32>(Outcome));
 	checkf(Probe.Header.SchemaVersion == CurrentSchemaVersion,
@@ -333,6 +333,8 @@ EAnjiaoMigrateOutcome UAnjiaoSaveSubsystem::WriteSlotInternal(int32 SlotId, EAnj
 	Slot.Header.CreatedUtcSeconds = FDateTime::UtcNow().ToUnixTimestamp();
 	Slot.Header.DocsBaseline = TEXT("C7"); // 文档基线标记（审计用）
 	// Difficulty/bTerminated 沿用收面值（创建链 B15 注入难度；终结由 API-SAV-009 写）；新自动槽默认硬核未终结。
+	// C11：难度沿用当前会话缓存（读档后写档保持一致；桥不采集 header，难度真源由本会话缓存承载）。
+	Slot.Header.Difficulty = CurrentDifficulty;
 	StampSectionCopies(Slot);
 
 	// W6：原子落盘（temp→rename；旧文件转 .bak；写失败原槽与 .bak 均不动）。
@@ -464,6 +466,9 @@ EAnjiaoMigrateOutcome UAnjiaoSaveSubsystem::LoadSlot(int32 SlotId)
 		return EAnjiaoMigrateOutcome::FAILED;
 	}
 
+	// C11：缓存当前会话难度（MOD-DUN 死亡流程消费；难度真源在 header，本宿主只缓存）。
+	CurrentDifficulty = Slot.Header.Difficulty;
+
 	// 读档完成发 EVT-SAV-001（方向 LOAD；读档不结算 I-8：不推进 SimSeconds、不扣口粮）。
 	FAnjiaoSlotWrittenEvent Event;
 	Event.SlotId = SlotId;
@@ -520,6 +525,29 @@ TArray<FAnjiaoSaveIndexEntry> UAnjiaoSaveSubsystem::ListSlots() const
 {
 	// 终结档也在列表里（只读纪念，D-8）；以索引为准（概要列），槽内真源以 SEC-CLOCK 为准。
 	return IndexCache.Slots;
+}
+
+int32 UAnjiaoSaveSubsystem::GetMostRecentAutoSlotId() const
+{
+	// C11 MOD-DUN 简单模式 LOAD_RECENT：可用 ∧ 非终结的自动槽中概要日序最大者（同序取槽 ID 大者）；无 ⇒ 0。
+	// 以索引为准（GWT-SAV-04）；概要日序是显示副本，选「最近」用概要即可（读档后以槽内 SEC-CLOCK 为准）。
+	int32 BestSlotId = 0;
+	int32 BestDayIndex = -1;
+	for (const FAnjiaoSaveIndexEntry& Entry : IndexCache.Slots)
+	{
+		const bool bIsAuto = (Entry.Kind == EAnjiaoSaveSlotKind::AUTO_1 ||
+			Entry.Kind == EAnjiaoSaveSlotKind::AUTO_2 || Entry.Kind == EAnjiaoSaveSlotKind::AUTO_3);
+		if (!bIsAuto || !Entry.bAvailable || Entry.bTerminated)
+		{
+			continue;
+		}
+		if (Entry.DayIndex > BestDayIndex || (Entry.DayIndex == BestDayIndex && Entry.SlotId > BestSlotId))
+		{
+			BestDayIndex = Entry.DayIndex;
+			BestSlotId = Entry.SlotId;
+		}
+	}
+	return BestSlotId;
 }
 
 FAnjiaoSaveHeader UAnjiaoSaveSubsystem::GetHeader(int32 SlotId) const
