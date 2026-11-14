@@ -580,7 +580,15 @@ void UAnjiaoClockSubsystem::RunDailyTick(int64 AnchorSimSeconds)
 	{
 		RunStubStep(TEXT("S2"), TEXT("API-FOOD-DAILY"));
 	}
-	RunStubStep(TEXT("S2"), TEXT("API-MGC-DAILY"));
+	// S2 MGC 半边 = API-MGC-DAILY（C10 MOD-MGC）：冷却/增益到期对账；未绑定 → 仍记桩。
+	if (DailySettleProvider.IsMgcBound())
+	{
+		DailySettleProvider.MgcDaily(AnchorSimSeconds);
+	}
+	else
+	{
+		RunStubStep(TEXT("S2"), TEXT("API-MGC-DAILY"));
+	}
 	// S3 = API-BLD-DAILY（C9 MOD-BLD）：日结算 provider 已绑定 → 真结算（L2 每日税 + PER_PERIOD_DAY 推进）。
 	if (DailySettleProvider.IsBldBound())
 	{
@@ -600,7 +608,15 @@ void UAnjiaoClockSubsystem::RunDailyTick(int64 AnchorSimSeconds)
 	{
 		RunStubStep(TEXT("S4"), TEXT("API-CHR-DAILY"));
 	}
-	RunStubStep(TEXT("S5"), TEXT("API-ECO-DAILY"));
+	// S5 = API-ECO-DAILY（C10 MOD-ECO）：对账补算 + 再生推进 + 枯竭恢复；未绑定 → 仍记桩。
+	if (DailySettleProvider.IsEcoBound())
+	{
+		DailySettleProvider.EcoDaily(AnchorSimSeconds);
+	}
+	else
+	{
+		RunStubStep(TEXT("S5"), TEXT("API-ECO-DAILY"));
+	}
 	// S6 = API-BLD-DAILY-ASSESS（C9 MOD-BLD）：只出 F 档输入面读数（结论归 MOD-ECON，B12）。
 	if (DailySettleProvider.IsAssessBound())
 	{
@@ -767,6 +783,18 @@ void UAnjiaoClockSubsystem::RegisterDailySettleProvider(FAnjiaoDailySettleProvid
 		checkf(!DailySettleProvider.FoodDaily.IsSet(),
 			TEXT("[Anjiao] S2 food daily provider already registered — one authoritative MOD-FOOD host (C9)."));
 		DailySettleProvider.FoodDaily = MoveTemp(Provider.FoodDaily);
+	}
+	if (Provider.MgcDaily.IsSet())
+	{
+		checkf(!DailySettleProvider.MgcDaily.IsSet(),
+			TEXT("[Anjiao] S2 mgc daily provider already registered — one authoritative MOD-MGC host (C10)."));
+		DailySettleProvider.MgcDaily = MoveTemp(Provider.MgcDaily);
+	}
+	if (Provider.EcoDaily.IsSet())
+	{
+		checkf(!DailySettleProvider.EcoDaily.IsSet(),
+			TEXT("[Anjiao] S5 eco daily provider already registered — one authoritative MOD-ECO host (C10)."));
+		DailySettleProvider.EcoDaily = MoveTemp(Provider.EcoDaily);
 	}
 	if (Provider.BldDaily.IsSet())
 	{

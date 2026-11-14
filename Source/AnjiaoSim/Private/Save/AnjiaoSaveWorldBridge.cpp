@@ -12,6 +12,8 @@
 #include "Progression/AnjiaoProgressionComponent.h"
 #include "Facility/AnjiaoFacilitySubsystem.h"
 #include "Food/AnjiaoFoodSubsystem.h"
+#include "Eco/AnjiaoEcoSubsystem.h"
+#include "Magic/AnjiaoMagicSubsystem.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 
@@ -42,6 +44,8 @@ void UAnjiaoSaveWorldBridge::Initialize(FSubsystemCollectionBase& Collection)
 	ActionGate = World->GetSubsystem<UAnjiaoActionGateSubsystem>(); // C8 #17 SEC-INP
 	Facility = World->GetSubsystem<UAnjiaoFacilitySubsystem>(); // C9 #13 SEC-FACILITY
 	Food = World->GetSubsystem<UAnjiaoFoodSubsystem>();         // C9 #14 SEC-FOOD
+	Eco = World->GetSubsystem<UAnjiaoEcoSubsystem>();           // C10 #15 RUN-ECO-POPULATION
+	Magic = World->GetSubsystem<UAnjiaoMagicSubsystem>();       // C10 #18 SEC-MGC
 	// C8 #16 SEC-CLS：成长组件是 Actor 级，经主角色取（创建链 B15 生成时标记 bPrimary）。
 	if (UAnjiaoPressureTickService* P = Pressure.Get())
 	{
@@ -63,6 +67,8 @@ void UAnjiaoSaveWorldBridge::Deinitialize()
 	Progression = nullptr;
 	Facility = nullptr;
 	Food = nullptr;
+	Eco = nullptr;
+	Magic = nullptr;
 	Super::Deinitialize();
 }
 
@@ -132,8 +138,19 @@ void UAnjiaoSaveWorldBridge::CollectSlot(FAnjiaoSaveSlot& OutSlot, bool& bOutHas
 		Fd->ExportState(OutSlot.CraftSlots, OutSlot.FoodMonotony);
 	}
 
-	// #15 RUN-ECO-POPULATION（种群，C10）、#18（法术/增益，C10）、#19（经济，C11 冻结）、
-	// #20/#21（唯一/地牢，C11）：本批无 writer 宿主 ⇒ 保持 FAnjiaoSaveSlot 默认声明零值（L3）。
+	// #15 RUN-ECO-POPULATION（种群 + 采集节点，C10 MOD-ECO）。
+	if (UAnjiaoEcoSubsystem* Ec = Eco.Get())
+	{
+		Ec->ExportState(OutSlot.EcoPopulation);
+	}
+
+	// #18 SEC-MGC（法术位 + 增益位，C10 MOD-MGC；一面两节点）。
+	if (UAnjiaoMagicSubsystem* Mg = Magic.Get())
+	{
+		Mg->ExportState(OutSlot.SpellSlots, OutSlot.BuffSlots);
+	}
+
+	// #19（经济，C11 冻结）、#20/#21（唯一/地牢，C11）：本批无 writer 宿主 ⇒ 保持默认声明零值（L3）。
 	// header 由 MOD-SAV 另行盖章（本桥不碰 header）。
 }
 
@@ -215,7 +232,22 @@ bool UAnjiaoSaveWorldBridge::RestoreSlot(const FAnjiaoSaveSlot& InSlot)
 		Fd->ImportState(MoveTemp(CraftSlots), MoveTemp(FoodMonotony));
 	}
 
-	// #18~#21：本批无 writer 宿主 ⇒ 回填留接缝（C10~C11 实装时经各自子系统恢复）。
+	// #15 RUN-ECO-POPULATION：种群 + 采集节点回填（派生量零回填，读档后现算）。
+	if (UAnjiaoEcoSubsystem* Ec = Eco.Get())
+	{
+		FAnjiaoEcoPopulation EcoPop = InSlot.EcoPopulation;
+		Ec->ImportState(MoveTemp(EcoPop));
+	}
+
+	// #18 SEC-MGC：法术位 + 增益位回填（存已用派生剩余；到期项索引由队列重建）。
+	if (UAnjiaoMagicSubsystem* Mg = Magic.Get())
+	{
+		FAnjiaoSpellSlots Slots = InSlot.SpellSlots;
+		FAnjiaoBuffSlots Buffs = InSlot.BuffSlots;
+		Mg->ImportState(MoveTemp(Slots), MoveTemp(Buffs));
+	}
+
+	// #19~#21：本批无 writer 宿主 ⇒ 回填留接缝（C11 实装时经各自子系统恢复）。
 	return true;
 }
 
@@ -293,6 +325,42 @@ bool UAnjiaoSaveWorldBridge::ValidateRestored(const FAnjiaoSaveSlot& InSlot) con
 			return false;
 		}
 	}
+
+	// C10 #15 RUN-ECO-POPULATION 域校验：种群计数非负、绝对截止秒 ≥ −1 哨兵。
+	for (const TPair<FAnjiaoChunkKey, FAnjiaoChunkPopulation>& ChunkPair : InSlot.EcoPopulation.ChunkPopulations)
+	{
+		for (const TPair<FName, FAnjiaoSpeciesPopulation>& SpeciesPair : ChunkPair.Value.Species)
+		{
+			const FAnjiaoSpeciesPopulation& Sp = SpeciesPair.Value;
+			if (Sp.CurrentCount < 0 || Sp.RespawnDeadlineSimSeconds < -1 || Sp.DepletionEndSimSeconds < -1)
+			{
+				return false;
+			}
+		}
+	}
+
+	// C10 #18 SEC-MGC 域校验：已用数非负、增益到期 ≥ −1 哨兵（派生量零入档，GWT-MGC-03）。
+	for (const TPair<int32, int32>& SpentPair : InSlot.SpellSlots.SpentSlots)
+	{
+		if (SpentPair.Key < 1 || SpentPair.Key > 6 || SpentPair.Value < 0)
+		{
+			return false;
+		}
+	}
+	for (const TPair<EAnjiaoBuffSlotKind, FAnjiaoBuffEntry>& BuffPair : InSlot.BuffSlots.SourceSlots)
+	{
+		if (BuffPair.Value.ExpireSimSeconds < -1)
+		{
+			return false;
+		}
+	}
+	for (const FAnjiaoBuffEntry& Entry : InSlot.BuffSlots.SpellBuffs)
+	{
+		if (Entry.ExpireSimSeconds < -1)
+		{
+			return false;
+		}
+	}
 	return true;
 }
 
@@ -302,7 +370,8 @@ bool UAnjiaoSaveWorldBridge::ValidateRestored(const FAnjiaoSaveSlot& InSlot) con
 void UAnjiaoSaveWorldBridge::InitializeForTest(UAnjiaoClockSubsystem* InClock, UAnjiaoPressureTickService* InPressure,
 	UAnjiaoItemSubsystem* InItem, UAnjiaoCombatSubsystem* InCombat, UAnjiaoWorldIndexSubsystem* InWorldIndex,
 	UAnjiaoActionGateSubsystem* InGate, UAnjiaoProgressionComponent* InProgression,
-	UAnjiaoFacilitySubsystem* InFacility, UAnjiaoFoodSubsystem* InFood)
+	UAnjiaoFacilitySubsystem* InFacility, UAnjiaoFoodSubsystem* InFood,
+	UAnjiaoEcoSubsystem* InEco, UAnjiaoMagicSubsystem* InMagic)
 {
 	Clock = InClock;
 	Pressure = InPressure;
@@ -313,5 +382,7 @@ void UAnjiaoSaveWorldBridge::InitializeForTest(UAnjiaoClockSubsystem* InClock, U
 	Progression = InProgression;
 	Facility = InFacility;
 	Food = InFood;
+	Eco = InEco;
+	Magic = InMagic;
 }
 #endif

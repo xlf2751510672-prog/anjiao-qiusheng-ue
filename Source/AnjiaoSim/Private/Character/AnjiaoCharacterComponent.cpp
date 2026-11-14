@@ -727,3 +727,35 @@ void UAnjiaoCharacterComponent::RevokeVigorRegenModifier(FName SourceId)
 	// 幂等撤销（不存在返回不报错）。
 	VigorRegenModifiers.RemoveAll([&SourceId](const FVigorRegenModifier& M) { return M.SourceId == SourceId; });
 }
+
+// ============================================================ C10 HP 上限调整贡献项（失温态，OPEN-0229）
+
+void UAnjiaoCharacterComponent::InjectMaxHpModifier(int32 Delta, FName SourceId, int64 ExpireSimSeconds)
+{
+	// 同 SourceId 幂等替换；Delta=0 撤销（失温解除）。不自动截断当前 HP（OPEN-0227）。
+	checkf(!SourceId.IsNone(), TEXT("[Anjiao] InjectMaxHpModifier: SourceId required."));
+	if (SourceId.IsNone()) { return; }
+	MaxHpModifiers.RemoveAll([&SourceId](const FMaxHpModifier& M) { return M.SourceId == SourceId; });
+	if (Delta == 0) { return; }
+	FMaxHpModifier Modifier;
+	Modifier.Delta = Delta;
+	Modifier.SourceId = SourceId;
+	Modifier.ExpireSimSeconds = ExpireSimSeconds;
+	MaxHpModifiers.Add(Modifier);
+}
+
+void UAnjiaoCharacterComponent::RevokeMaxHpModifier(FName SourceId)
+{
+	MaxHpModifiers.RemoveAll([&SourceId](const FMaxHpModifier& M) { return M.SourceId == SourceId; });
+}
+
+int32 UAnjiaoCharacterComponent::GetMaxHpModifierTotal() const
+{
+	// 派生读数：调整量求和（失温态 −20；到期项由调用方按 now 清理）。
+	int32 Total = 0;
+	for (const FMaxHpModifier& M : MaxHpModifiers)
+	{
+		Total += M.Delta;
+	}
+	return Total;
+}

@@ -105,6 +105,16 @@ public:
 	void InjectVigorRegenModifier(int32 RatioPermille, FName SourceId, int64 ExpireSimSeconds);
 	/** 撤销体力恢复修正贡献项（按 SourceId，幂等）。 */
 	void RevokeVigorRegenModifier(FName SourceId);
+	/**
+	 * ⛔ C10 失温态 HP 上限临时调整（OPEN-0229 已决：失温态 HP 上限 −20）。
+	 * 按 SourceId 幂等替换；Delta=0 撤销。不自动截断当前 HP（OPEN-0227：超出部分下次结算钳回）。
+	 * 本清单只承载调整量，MaxHp 现算在可伤组件经上限解析器消费（装配根注入）。
+	 */
+	void InjectMaxHpModifier(int32 Delta, FName SourceId, int64 ExpireSimSeconds);
+	/** 撤销 HP 上限调整贡献项（按 SourceId，幂等）。 */
+	void RevokeMaxHpModifier(FName SourceId);
+	/** HP 上限调整净量（派生读数；供装配根 MaxHp 解析器消费）。 */
+	int32 GetMaxHpModifierTotal() const;
 
 #if WITH_DEV_AUTOMATION_TESTS
 	/**
@@ -185,4 +195,16 @@ private:
 		int64 ExpireSimSeconds = -1;
 	};
 	TArray<FVigorRegenModifier> VigorRegenModifiers;
+
+	/**
+	 * C10 HP 上限调整贡献项（失温态 −20；非持久化，读档后由 MOD-ECO 经档现算重注入）。
+	 * 不自动截断当前 HP（OPEN-0227）；本清单只承载调整量，合算在 GetMaxHpModifierTotal 一处。
+	 */
+	struct FMaxHpModifier
+	{
+		int32 Delta = 0;
+		FName SourceId;
+		int64 ExpireSimSeconds = -1;
+	};
+	TArray<FMaxHpModifier> MaxHpModifiers;
 };

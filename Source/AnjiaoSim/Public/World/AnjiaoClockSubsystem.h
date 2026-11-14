@@ -104,20 +104,25 @@ struct FAnjiaoActionTickProvider
 };
 
 /**
- * FAnjiaoDailySettleProvider — C9 MOD-FOOD/MOD-BLD 向日链登记的日结算提供者（S2/S3/S6）。
- * 时钟只调这些函数、不含任何食物/设施规则（I-10：MOD-WRL 零规则零数值）；不新增 JOB-*（日链仍是 JOB-DAILY-TICK）。
+ * FAnjiaoDailySettleProvider — C9 MOD-FOOD/MOD-BLD + C10 MOD-ECO/MOD-MGC 向日链登记的日结算提供者（S2/S3/S5/S6）。
+ * 时钟只调这些函数、不含任何食物/设施/生态/法术规则（I-10：MOD-WRL 零规则零数值）；不新增 JOB-*（日链仍是 JOB-DAILY-TICK）。
  * 由 World 级宿主在 LoadXxxConfig 时注册（弱引用捕获）、Deinitialize 清除；进程级时钟跨 World。
- * FoodDaily = S2（API-FOOD-DAILY）；BldDaily = S3（API-BLD-DAILY）；BldAssess = S6（API-BLD-DAILY-ASSESS）。
+ * FoodDaily = S2（API-FOOD-DAILY）；MgcDaily = S2 MGC 半边（API-MGC-DAILY，冷却/增益到期对账）；
+ * BldDaily = S3（API-BLD-DAILY）；EcoDaily = S5（API-ECO-DAILY）；BldAssess = S6（API-BLD-DAILY-ASSESS）。
  * 未绑定 = 桩步（RunStubStep 记未结算，不静默返回成功，SEQ §3）。
  */
 struct FAnjiaoDailySettleProvider
 {
 	TFunction<void(int64)> FoodDaily;
+	TFunction<void(int64)> MgcDaily;
 	TFunction<void(int64)> BldDaily;
+	TFunction<void(int64)> EcoDaily;
 	TFunction<void(int64)> BldAssess;
 
 	bool IsFoodBound() const { return FoodDaily.IsSet(); }
+	bool IsMgcBound() const { return MgcDaily.IsSet(); }
 	bool IsBldBound() const { return BldDaily.IsSet(); }
+	bool IsEcoBound() const { return EcoDaily.IsSet(); }
 	bool IsAssessBound() const { return BldAssess.IsSet(); }
 };
 

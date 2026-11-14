@@ -78,8 +78,8 @@ public:
 	void SetSatietyMoveSink(TFunction<void(int32, int64)> Fn) { SatietyMoveSink = MoveTemp(Fn); }
 	/** 撑胀体力恢复修正投递口（→ API-CHR-009；千分比贡献项）。 */
 	void SetSatietyVigorSink(TFunction<void(int32, int64)> Fn) { SatietyVigorSink = MoveTemp(Fn); }
-	/** 料理增益请求转交口（→ API-MGC-012 唯一入料口，B11；未绑定则只记请求不投递）。 */
-	void SetBuffRequestSink(TFunction<void(FName)> Fn) { BuffRequestSink = MoveTemp(Fn); }
+	/** 料理增益请求转交口（→ API-MGC-012 唯一入料口，C10；SourceKind=MEAL；未绑定则只记请求不投递）。 */
+	void SetBuffRequestSink(TFunction<void(FName, FName, int64)> Fn) { BuffRequestSink = MoveTemp(Fn); }
 
 	// ---- RUN-* 只读面（C7 存档汇总 / 判据用） ----
 	const FAnjiaoCraftSlots& GetCraftSlots() const { return CraftSlots; }
@@ -153,7 +153,7 @@ private:
 	IAnjiaoDamageableApi* Damageable = nullptr;
 	TFunction<void(int32, int64)> SatietyMoveSink;
 	TFunction<void(int32, int64)> SatietyVigorSink;
-	TFunction<void(FName)> BuffRequestSink;
+	TFunction<void(FName, FName, int64)> BuffRequestSink;
 
 	/** 订阅句柄（Deinitialize 移除）。 */
 	FDelegateHandle ItemExpiredHandle;

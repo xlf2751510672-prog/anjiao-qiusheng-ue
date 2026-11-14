@@ -631,10 +631,13 @@ FAnjiaoIngestOutcome UAnjiaoFoodSubsystem::IngestItem(int64 InstanceId)
 		if (SatietyVigorSink.IsSet()) { SatietyVigorSink(MovePermille, Out.SatietyExpireSimSeconds); }
 	}
 
-	// 增益请求转交（→ API-MGC-012 唯一入料口，B11；本模块不持槽不判共存）。
+	// 增益请求转交（→ API-MGC-012 唯一入料口，C10；本模块不持槽不判共存）。
+	// SourceId = 料理实例号 FName（全局唯一身份）；ExpireSimSeconds = −1（至长休/死亡/显式撤销，
+	// 料理增益时长由 BUFF-* 行派生，MGC 侧按行到期；本批转交 −1 由 MGC 查行补到期）。
+	const FName MealSourceId = FName(FString::Printf(TEXT("MEAL-%lld"), InstanceId));
 	for (FName BuffRowId : Quote.EstimatedMeal.BuffRequestRowIds)
 	{
-		if (BuffRequestSink.IsSet()) { BuffRequestSink(BuffRowId); }
+		if (BuffRequestSink.IsSet()) { BuffRequestSink(BuffRowId, MealSourceId, -1); }
 	}
 
 	// 单调计数推进（跨档发 EVT-FOOD-004）。

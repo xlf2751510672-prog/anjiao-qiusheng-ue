@@ -14,6 +14,8 @@
 #include "Progression/AnjiaoProgressionComponent.h"
 #include "Facility/AnjiaoFacilitySubsystem.h"
 #include "Food/AnjiaoFoodSubsystem.h"
+#include "Eco/AnjiaoEcoSubsystem.h"
+#include "Magic/AnjiaoMagicSubsystem.h"
 #include "Character/AnjiaoCharacterComponent.h"
 #include "Combat/AnjiaoDamageableComponent.h"
 #include "AnjiaoSaveSubsystem.h"
@@ -101,7 +103,11 @@ void AnjiaoAssemblyRoot::AssembleWorld(UWorld* World)
 	//    绑定 id = "FacilityService"/"FoodService"；宿主 World 级。LoadXxxConfig 在 SEQ-BOOT 显式调用；
 	//    缺行启动断言报 OPEN-0008（GWT-BLD-07/GWT-FOOD-07）。日结算经时钟 provider 钩子（S2/S3/S6，零新 JOB）。
 	//    腐坏结算订阅 EVT-ITEM-004（Settler=MOD-FOOD）；日代谢四参数经角色 MetabolismResolver 注入（计账仍归 CHR）。
-	// ⛔ 接缝 C10（MOD-ECO/MOD-MGC）：生态结算/法术增益位 → ANJIAO_BIND_API_WORLD(...)
+	// ✅ C10（MOD-ECO/MOD-MGC）已兑现：生态结算（API-ECO-001~009 + GATHER/TRAIL/CARCASS/THERMAL/DAILY + S5）
+	//    + 法术增益位（API-MGC-003~015 + DAILY + S2 MGC 半边）。绑定 id = "EcoService"/"MagicService"；宿主 World 级。
+	//    LoadXxxConfig 在 SEQ-BOOT 显式调用；缺行启动断言报 OPEN-0008/0021/0229（GWT-ECO-06/GWT-MGC-06）。
+	//    尸体结算订阅 EVT-ITEM-004（Settler=MOD-ECO）；料理增益经 BuffRequestSink → API-MGC-012 唯一入料口。
+	//    失温后果经 THERMAL-* 已决行（OPEN-0229，ADR-0028 第 9 条）；日结算经时钟 provider 钩子（S2/S5，零新 JOB）。
 	// ⛔ 接缝 C11（MOD-ECON/MOD-DUN）：定价交易/地牢撤离（冻结项零代码）→ ANJIAO_BIND_API_WORLD(...)
 	// ============================================================================
 	checkf(World, TEXT("[Anjiao] AssembleWorld: World host is null (D-7)."));
@@ -248,6 +254,118 @@ void AnjiaoAssemblyRoot::AssembleWorld(UWorld* World)
 		ClockForFacility->RegisterDailySettleProvider(MoveTemp(DailyProvider));
 	}
 
+	// C10：生态结算（World 级）+ 法术增益位（World 级）+ 上游接缝注入。
+	UAnjiaoEcoSubsystem* Eco = World->GetSubsystem<UAnjiaoEcoSubsystem>();
+	checkf(Eco, TEXT("[Anjiao] AssembleWorld: UAnjiaoEcoSubsystem missing — host whitelist broken (D-1)."));
+	Eco->SetClock(ClockForFacility);
+	Eco->SetItemApi(Item);
+	Eco->SetContentApi(GI ? GI->GetSubsystem<UAnjiaoContentSubsystem>() : nullptr);
+	// 区块键换算接缝（WorldIndex 静态助手；CellsPerEdge 走 CAL-SPACE-CHUNK 行）。
+	Eco->SetChunkKeyResolver([](FAnjiaoCellKey Cell) -> FAnjiaoChunkKey
+	{
+		return UAnjiaoWorldIndexSubsystem::ChunkKeyFromCell(Cell, 8);
+	});
+	if (UAnjiaoCharacterComponent* PrimaryCharForEco = Pressure->GetPrimaryCharacter())
+	{
+		Eco->SetCharacterApi(PrimaryCharForEco);
+		// 失温后果转交口（HP 扣减经伤害管线 INTERNAL_FAILURE / 移速比率经叠加贡献项 / HP 上限经角色调整）。
+		TWeakObjectPtr<UAnjiaoCharacterComponent> WeakCharForEco(PrimaryCharForEco);
+		if (UAnjiaoDamageableComponent* DmgForEco = PrimaryCharForEco->GetOwner()->FindComponentByClass<UAnjiaoDamageableComponent>())
+		{
+			TWeakObjectPtr<UAnjiaoDamageableComponent> WeakDmgForEco(DmgForEco);
+			Eco->SetThermalHpSink([WeakDmgForEco](int32 Amount)
+			{
+				if (UAnjiaoDamageableComponent* D = WeakDmgForEco.Get())
+				{
+					FAnjiaoDamageRequest Req;
+					Req.Expr.Count = 0; // 固定量扣减（无骰）；类型 INTERNAL_FAILURE 四步不减免。
+					Req.Type = EAnjiaoDamageType::INTERNAL_FAILURE;
+					Req.FlatBonus = Amount;
+					Req.SourceRowId = FName(TEXT("THERMAL-FROSTBITE"));
+					D->ApplyDamage(Req);
+				}
+			});
+		}
+		Eco->SetThermalMaxHpSink([WeakCharForEco](int32 Delta, int64 Expire)
+		{
+			// HP 上限临时调整（失温态 −20；不自动截断，OPEN-0227）。
+			// 经角色 MaxHp 调整贡献项（C10 新增接缝；未绑定则只记不投递）。
+			if (UAnjiaoCharacterComponent* C = WeakCharForEco.Get())
+			{
+				C->InjectMaxHpModifier(Delta, FName(TEXT("THERMAL-HYPOTHERMIA")), Expire);
+			}
+		});
+	}
+	if (Combat != nullptr)
+	{
+		const TSharedRef<FAnjiaoDiceService> DiceRefForEco = Combat->GetDiceService();
+		Eco->SetDiceApi(&DiceRefForEco.Get());
+	}
+	Eco->LoadEcoConfig(); // SEQ-BOOT：生态配置一次成型；缺行启动断言报 OPEN-0008/0229（GWT-ECO-06）。
+	ANJIAO_BIND_API_WORLD(FName(TEXT("EcoService")), Eco);
+
+	UAnjiaoMagicSubsystem* Magic = World->GetSubsystem<UAnjiaoMagicSubsystem>();
+	checkf(Magic, TEXT("[Anjiao] AssembleWorld: UAnjiaoMagicSubsystem missing — host whitelist broken (D-1)."));
+	Magic->SetClock(ClockForFacility);
+	Magic->SetContentApi(GI ? GI->GetSubsystem<UAnjiaoContentSubsystem>() : nullptr);
+	if (UAnjiaoCharacterComponent* PrimaryCharForMagic = Pressure->GetPrimaryCharacter())
+	{
+		Magic->SetCharacterApi(PrimaryCharForMagic);
+		Magic->SetCharacterIdentity(FName(TEXT("PLAYER")), 1);
+		if (UAnjiaoDamageableComponent* DmgForMagic = PrimaryCharForMagic->GetOwner()->FindComponentByClass<UAnjiaoDamageableComponent>())
+		{
+			Magic->SetDamageableApi(DmgForMagic);
+		}
+		if (UAnjiaoProgressionComponent* ProgForMagic = PrimaryCharForMagic->GetOwner()->FindComponentByClass<UAnjiaoProgressionComponent>())
+		{
+			Magic->SetClsApi(ProgForMagic);
+		}
+	}
+	if (Combat != nullptr)
+	{
+		const TSharedRef<FAnjiaoDiceService> DiceRefForMagic = Combat->GetDiceService();
+		Magic->SetDiceApi(&DiceRefForMagic.Get());
+		Magic->SetCombatApi(Combat);
+	}
+	Magic->SetInputApi(Gate);
+	Magic->LoadMagicConfig(); // SEQ-BOOT：法术配置一次成型；缺行启动断言报 OPEN-0008/0021（GWT-MGC-06）。
+	ANJIAO_BIND_API_WORLD(FName(TEXT("MagicService")), Magic);
+
+	// C10 料理增益转交（BuffRequestSink → API-MGC-012 唯一入料口；SourceKind=MEAL）。
+	{
+		TWeakObjectPtr<UAnjiaoMagicSubsystem> WeakMagicForBuff(Magic);
+		Food->SetBuffRequestSink([WeakMagicForBuff](FName BuffRowId, FName SourceId, int64 ExpireSimSeconds)
+		{
+			if (UAnjiaoMagicSubsystem* M = WeakMagicForBuff.Get())
+			{
+				M->ApplyBuff(BuffRowId, EAnjiaoBuffSource::MEAL, SourceId, ExpireSimSeconds);
+			}
+		});
+	}
+
+	// C10 日结算 provider（S2 MGC 半边 + S5 ECO；弱引用捕获，零新 JOB，同 C9 手法）。
+	if (ClockForFacility != nullptr)
+	{
+		TWeakObjectPtr<UAnjiaoMagicSubsystem> WeakMagicForDaily(Magic);
+		TWeakObjectPtr<UAnjiaoEcoSubsystem> WeakEcoForDaily(Eco);
+		FAnjiaoDailySettleProvider C10DailyProvider;
+		C10DailyProvider.MgcDaily = [WeakMagicForDaily](int64 AnchorSimSeconds)
+		{
+			if (UAnjiaoMagicSubsystem* M = WeakMagicForDaily.Get())
+			{
+				M->DailySettlement(AnchorSimSeconds);
+			}
+		};
+		C10DailyProvider.EcoDaily = [WeakEcoForDaily](int64 AnchorSimSeconds)
+		{
+			if (UAnjiaoEcoSubsystem* E = WeakEcoForDaily.Get())
+			{
+				E->DailySettlement(AnchorSimSeconds);
+			}
+		};
+		ClockForFacility->RegisterDailySettleProvider(MoveTemp(C10DailyProvider));
+	}
+
 	// C7：面采集/回写桥（World 级）+ 注入进程级 Save 会话（桥在 Sim，Save 不依赖 Sim，B-3）。
 	UAnjiaoSaveWorldBridge* SaveBridge = World->GetSubsystem<UAnjiaoSaveWorldBridge>();
 	checkf(SaveBridge, TEXT("[Anjiao] AssembleWorld: UAnjiaoSaveWorldBridge missing — host whitelist broken (D-1)."));
@@ -274,7 +392,7 @@ void AnjiaoAssemblyRoot::AssembleWorld(UWorld* World)
 	}
 
 	UE_LOG(LogTemp, Log,
-		TEXT("[Anjiao] Assembly root (world '%s'): 9 API services bound (WorldIndex C3, CharacterPressure C4, CombatDice+CombatService C5, ItemService C6, ActionGate C8, FacilityService+FoodService C9, SaveWorldBridge C7); combat readout + daily settle providers injected; C10~C11 seams remain at this single site (D-7)."),
+		TEXT("[Anjiao] Assembly root (world '%s'): 11 API services bound (WorldIndex C3, CharacterPressure C4, CombatDice+CombatService C5, ItemService C6, ActionGate C8, FacilityService+FoodService C9, EcoService+MagicService C10, SaveWorldBridge C7); combat readout + daily settle providers (S2/S3/S5/S6) + buff request sink injected; C11 seams remain at this single site (D-7)."),
 		*GetNameSafe(World));
 }
 

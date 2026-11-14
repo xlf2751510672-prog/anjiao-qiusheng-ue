@@ -1079,7 +1079,19 @@ FName UAnjiaoItemSubsystem::SettlerOf(FName RowId) const
 	const FAnjiaoItemRow* Row = Content ? Content->FindItemRow(RowId) : nullptr;
 	if (Row == nullptr) { return FName(TEXT("MOD-ITEM")); }
 	if (Row->Category == EAnjiaoItemCategory::FOOD) { return FName(TEXT("MOD-FOOD")); }
-	// 尸体（CREATURE 产出）归 MOD-ECO；本批以 RAW_MATERIAL + spoils 近似标签，精确归 B9。
+	// 尸体（CREATURE 产出）归 MOD-ECO（C10 兑现 C6 预告接缝）：
+	// 尸体行 = 某生物行 Drops 产出的物品行（SourceRowIds 含生物行 ID 反查）。
+	// 判据：物品行 SourceRowIds 指向任一生物行 ⇒ 尸体 ⇒ Settler=MOD-ECO。
+	if (Content != nullptr)
+	{
+		for (const FName& SrcRowId : Row->SourceRowIds)
+		{
+			if (Content->FindCreatureRow(SrcRowId) != nullptr)
+			{
+				return FName(TEXT("MOD-ECO"));
+			}
+		}
+	}
 	return FName(TEXT("MOD-ITEM"));
 }
 
