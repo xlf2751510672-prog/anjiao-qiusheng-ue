@@ -570,9 +570,26 @@ void UAnjiaoClockSubsystem::RunDailyTick(int64 AnchorSimSeconds)
 
 	// S2~S6、S8：各模块权威入口尚未实装（B3~B12 / C4~C11）→ 按 SEQ §3 注册为桩并显式记「未结算」，
 	// 桩不得静默返回成功。S7 🧊冻结（第三十一批 ADR-0030 D-8 / ADR-S-0019）：零副作用、不计未结算。
-	RunStubStep(TEXT("S2"), TEXT("API-FOOD-DAILY"));
+	// S2 = API-FOOD-DAILY（C9 MOD-FOOD）：日结算 provider 已绑定 → 真结算（腐坏对账补算）；
+	// 未绑定 → 仍记桩，不静默返回成功（SEQ §3）。API-MGC-DAILY 归 C10，仍桩。
+	if (DailySettleProvider.IsFoodBound())
+	{
+		DailySettleProvider.FoodDaily(AnchorSimSeconds);
+	}
+	else
+	{
+		RunStubStep(TEXT("S2"), TEXT("API-FOOD-DAILY"));
+	}
 	RunStubStep(TEXT("S2"), TEXT("API-MGC-DAILY"));
-	RunStubStep(TEXT("S3"), TEXT("API-BLD-DAILY"));
+	// S3 = API-BLD-DAILY（C9 MOD-BLD）：日结算 provider 已绑定 → 真结算（L2 每日税 + PER_PERIOD_DAY 推进）。
+	if (DailySettleProvider.IsBldBound())
+	{
+		DailySettleProvider.BldDaily(AnchorSimSeconds);
+	}
+	else
+	{
+		RunStubStep(TEXT("S3"), TEXT("API-BLD-DAILY"));
+	}
 	// S4 = API-CHR-DAILY（C4 MOD-CHR）：pressure provider 已绑定 → 真结算（日代谢 + 理智日增封顶清零）；
 	// 未绑定（C3 单独运行/无角色）→ 仍记桩，不静默返回成功（SEQ §3）。
 	if (PressureProvider.IsBound())
@@ -584,7 +601,15 @@ void UAnjiaoClockSubsystem::RunDailyTick(int64 AnchorSimSeconds)
 		RunStubStep(TEXT("S4"), TEXT("API-CHR-DAILY"));
 	}
 	RunStubStep(TEXT("S5"), TEXT("API-ECO-DAILY"));
-	RunStubStep(TEXT("S6"), TEXT("API-BLD-DAILY-ASSESS"));
+	// S6 = API-BLD-DAILY-ASSESS（C9 MOD-BLD）：只出 F 档输入面读数（结论归 MOD-ECON，B12）。
+	if (DailySettleProvider.IsAssessBound())
+	{
+		DailySettleProvider.BldAssess(AnchorSimSeconds);
+	}
+	else
+	{
+		RunStubStep(TEXT("S6"), TEXT("API-BLD-DAILY-ASSESS"));
+	}
 	// S7：API-ECON-DAILY 🧊冻结停跑（收税/好感/限购/任务全面取消）——本行零代码零计数，原文留痕。
 	RunStubStep(TEXT("S8"), TEXT("API-SAV-DAILY"));
 
@@ -731,6 +756,35 @@ void UAnjiaoClockSubsystem::RegisterActionTickProvider(FAnjiaoActionTickProvider
 void UAnjiaoClockSubsystem::ClearActionTickProvider()
 {
 	ActionProvider = FAnjiaoActionTickProvider();
+}
+
+void UAnjiaoClockSubsystem::RegisterDailySettleProvider(FAnjiaoDailySettleProvider Provider)
+{
+	// 按函数粒度合并（食物宿主绑 FoodDaily、设施宿主绑 BldDaily/BldAssess，分两次注册）。
+	// 同一函数重复绑定即断言（防第二事实源）；不同函数互不覆盖。
+	if (Provider.FoodDaily.IsSet())
+	{
+		checkf(!DailySettleProvider.FoodDaily.IsSet(),
+			TEXT("[Anjiao] S2 food daily provider already registered — one authoritative MOD-FOOD host (C9)."));
+		DailySettleProvider.FoodDaily = MoveTemp(Provider.FoodDaily);
+	}
+	if (Provider.BldDaily.IsSet())
+	{
+		checkf(!DailySettleProvider.BldDaily.IsSet(),
+			TEXT("[Anjiao] S3 bld daily provider already registered — one authoritative MOD-BLD host (C9)."));
+		DailySettleProvider.BldDaily = MoveTemp(Provider.BldDaily);
+	}
+	if (Provider.BldAssess.IsSet())
+	{
+		checkf(!DailySettleProvider.BldAssess.IsSet(),
+			TEXT("[Anjiao] S6 bld assess provider already registered — one authoritative MOD-BLD host (C9)."));
+		DailySettleProvider.BldAssess = MoveTemp(Provider.BldAssess);
+	}
+}
+
+void UAnjiaoClockSubsystem::ClearDailySettleProvider()
+{
+	DailySettleProvider = FAnjiaoDailySettleProvider();
 }
 
 void UAnjiaoClockSubsystem::MaybeScanExpiry()

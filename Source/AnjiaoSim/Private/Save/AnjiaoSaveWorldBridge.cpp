@@ -10,6 +10,8 @@
 #include "Combat/AnjiaoCombatSubsystem.h"
 #include "Input/AnjiaoActionGateSubsystem.h"
 #include "Progression/AnjiaoProgressionComponent.h"
+#include "Facility/AnjiaoFacilitySubsystem.h"
+#include "Food/AnjiaoFoodSubsystem.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 
@@ -38,6 +40,8 @@ void UAnjiaoSaveWorldBridge::Initialize(FSubsystemCollectionBase& Collection)
 	Combat = World->GetSubsystem<UAnjiaoCombatSubsystem>();
 	WorldIndex = World->GetSubsystem<UAnjiaoWorldIndexSubsystem>();
 	ActionGate = World->GetSubsystem<UAnjiaoActionGateSubsystem>(); // C8 #17 SEC-INP
+	Facility = World->GetSubsystem<UAnjiaoFacilitySubsystem>(); // C9 #13 SEC-FACILITY
+	Food = World->GetSubsystem<UAnjiaoFoodSubsystem>();         // C9 #14 SEC-FOOD
 	// C8 #16 SEC-CLS：成长组件是 Actor 级，经主角色取（创建链 B15 生成时标记 bPrimary）。
 	if (UAnjiaoPressureTickService* P = Pressure.Get())
 	{
@@ -57,6 +61,8 @@ void UAnjiaoSaveWorldBridge::Deinitialize()
 	WorldIndex = nullptr;
 	ActionGate = nullptr;
 	Progression = nullptr;
+	Facility = nullptr;
+	Food = nullptr;
 	Super::Deinitialize();
 }
 
@@ -114,9 +120,20 @@ void UAnjiaoSaveWorldBridge::CollectSlot(FAnjiaoSaveSlot& OutSlot, bool& bOutHas
 		OutSlot.InpActionGate = G->GetGate();
 	}
 
-	// #13/#14（设施/料理，C9）、#15 RUN-ECO-POPULATION（种群，C10）、
-	// #18（法术/增益，C10）、#19（经济，C11 冻结）、#20/#21（唯一/地牢，C11）：
-	// 本批无 writer 宿主 ⇒ 保持 FAnjiaoSaveSlot 默认声明零值（L3：不造写入方、不猜进度）。
+	// #13 SEC-FACILITY（设施四面 + 发号器，C9 MOD-BLD）。
+	if (UAnjiaoFacilitySubsystem* Fac = Facility.Get())
+	{
+		Fac->ExportState(OutSlot.FacilityInstances, OutSlot.FacilitySlots, OutSlot.FacilityWear, OutSlot.FacilityStorage);
+	}
+
+	// #14 SEC-FOOD（出锅槽 + 单调计数，C9 MOD-FOOD）。
+	if (UAnjiaoFoodSubsystem* Fd = Food.Get())
+	{
+		Fd->ExportState(OutSlot.CraftSlots, OutSlot.FoodMonotony);
+	}
+
+	// #15 RUN-ECO-POPULATION（种群，C10）、#18（法术/增益，C10）、#19（经济，C11 冻结）、
+	// #20/#21（唯一/地牢，C11）：本批无 writer 宿主 ⇒ 保持 FAnjiaoSaveSlot 默认声明零值（L3）。
 	// header 由 MOD-SAV 另行盖章（本桥不碰 header）。
 }
 
@@ -180,9 +197,25 @@ bool UAnjiaoSaveWorldBridge::RestoreSlot(const FAnjiaoSaveSlot& InSlot)
 		G->RestoreFromSave(InSlot.InpActionGate);
 	}
 
-	// #13/#14/#18~#21：本批无 writer 宿主 ⇒ 回填留接缝（C9~C11 实装时经各自子系统恢复）。
-	// 这些面在档里有值（迁移补的声明零值或旧档进度），但本批不造写入方（L3）；
-	// 待 owning 批次实装后，在此补对应 Restore 调用（同 #1~#12 手法）。
+	// #13 SEC-FACILITY：设施四面回填（发号器逐字恢复禁重算；派生量零回填，读档后现算）。
+	if (UAnjiaoFacilitySubsystem* Fac = Facility.Get())
+	{
+		FAnjiaoFacilityInstances FacInst = InSlot.FacilityInstances;
+		FAnjiaoFacilitySlots FacSlots = InSlot.FacilitySlots;
+		FAnjiaoFacilityWear FacWear = InSlot.FacilityWear;
+		FAnjiaoFacilityStorage FacStorage = InSlot.FacilityStorage;
+		Fac->ImportState(MoveTemp(FacInst), MoveTemp(FacSlots), MoveTemp(FacWear), MoveTemp(FacStorage));
+	}
+
+	// #14 SEC-FOOD：出锅槽 + 单调计数回填（派生量零回填；撑胀窗口由单调计数现算重建）。
+	if (UAnjiaoFoodSubsystem* Fd = Food.Get())
+	{
+		FAnjiaoCraftSlots CraftSlots = InSlot.CraftSlots;
+		FAnjiaoFoodMonotony FoodMonotony = InSlot.FoodMonotony;
+		Fd->ImportState(MoveTemp(CraftSlots), MoveTemp(FoodMonotony));
+	}
+
+	// #18~#21：本批无 writer 宿主 ⇒ 回填留接缝（C10~C11 实装时经各自子系统恢复）。
 	return true;
 }
 
@@ -236,6 +269,30 @@ bool UAnjiaoSaveWorldBridge::ValidateRestored(const FAnjiaoSaveSlot& InSlot) con
 			return false; // 冷却截止绝对秒不得越界（−1 = 无限制哨兵）
 		}
 	}
+
+	// C9 #13 SEC-FACILITY 发号器自洽：NextFacilityInstanceId 必须 > 所有已存设施实例号（不撞号，D-10）。
+	int64 MaxFacilityInstance = 0;
+	for (const FAnjiaoFacilityEntry& Entry : InSlot.FacilityInstances.Instances)
+	{
+		MaxFacilityInstance = FMath::Max(MaxFacilityInstance, Entry.FacilityInstanceId);
+		if (Entry.BuildDeadlineSimSeconds < -1)
+		{
+			return false; // 在建截止绝对秒不得越界（−1 = 不在建哨兵）
+		}
+	}
+	if (InSlot.FacilityInstances.NextFacilityInstanceId <= MaxFacilityInstance)
+	{
+		return false; // 发号器未领先最大实例号 ⇒ 读档后会撞号
+	}
+
+	// C9 #14 SEC-FOOD 单调计数域校验：次数非负、上次食用时刻非负（绝对秒）。
+	for (const TPair<FName, FAnjiaoMonotonyEntry>& Pair : InSlot.FoodMonotony.Entries)
+	{
+		if (Pair.Value.ConsecutiveCount < 0 || Pair.Value.LastIngestSimSeconds < 0)
+		{
+			return false;
+		}
+	}
 	return true;
 }
 
@@ -244,7 +301,8 @@ bool UAnjiaoSaveWorldBridge::ValidateRestored(const FAnjiaoSaveSlot& InSlot) con
 #if WITH_DEV_AUTOMATION_TESTS
 void UAnjiaoSaveWorldBridge::InitializeForTest(UAnjiaoClockSubsystem* InClock, UAnjiaoPressureTickService* InPressure,
 	UAnjiaoItemSubsystem* InItem, UAnjiaoCombatSubsystem* InCombat, UAnjiaoWorldIndexSubsystem* InWorldIndex,
-	UAnjiaoActionGateSubsystem* InGate, UAnjiaoProgressionComponent* InProgression)
+	UAnjiaoActionGateSubsystem* InGate, UAnjiaoProgressionComponent* InProgression,
+	UAnjiaoFacilitySubsystem* InFacility, UAnjiaoFoodSubsystem* InFood)
 {
 	Clock = InClock;
 	Pressure = InPressure;
@@ -253,5 +311,7 @@ void UAnjiaoSaveWorldBridge::InitializeForTest(UAnjiaoClockSubsystem* InClock, U
 	WorldIndex = InWorldIndex;
 	ActionGate = InGate;
 	Progression = InProgression;
+	Facility = InFacility;
+	Food = InFood;
 }
 #endif

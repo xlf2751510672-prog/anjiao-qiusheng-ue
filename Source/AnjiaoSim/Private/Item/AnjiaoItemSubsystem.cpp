@@ -1060,6 +1060,18 @@ FAnjiaoProjectileSpentEvent UAnjiaoItemSubsystem::SpendProjectile(int64 Instance
 	return Out;
 }
 
+// ============================================================ C9 维修计数递增（API-BLD-018 执行侧专用）
+
+void UAnjiaoItemSubsystem::IncrementRepairCount(int64 InstanceId)
+{
+	// RepairCount 是 MOD-ITEM 之外唯一被允许改的装备侧字段（GWT-ITEM-02 / GWT-BLD-06 唯一例外），且只能加一。
+	// 本口不写 CurrentDura（耐久当前值唯一 writer 仍是 API-ITEM-011）。
+	FAnjiaoItemEntry* Entry = FindInstance(InstanceId);
+	checkf(Entry != nullptr, TEXT("[Anjiao] IncrementRepairCount: instance %lld not found."), InstanceId);
+	if (Entry == nullptr) { return; }
+	Entry->RepairCount += 1;
+}
+
 // ============================================================ 到期绑定（018）
 
 FName UAnjiaoItemSubsystem::SettlerOf(FName RowId) const

@@ -12,6 +12,7 @@
 #include "Components/ActorComponent.h"
 #include "Services/AnjiaoCharacterApi.h"
 #include "State/AnjiaoCharacterState.h"
+#include "State/AnjiaoFacilityFoodState.h"
 #include "Character/AnjiaoPressureCfgView.h"
 #include "AnjiaoCharacterComponent.generated.h"
 
@@ -92,6 +93,18 @@ public:
 	void SetSimSecondsResolver(TFunction<int64()> Fn) { SimSecondsResolver = MoveTemp(Fn); }
 	/** ⛔ C6 装备面（MOD-ITEM API-ITEM-013）：护甲/盾 AC 来源 + 敏捷适用位。未绑定 = C4 行为（装备来源未登记）。 */
 	void SetEquipAcProvider(TFunction<FAnjiaoArmorClassInputs()> Fn) { EquipAcProvider = MoveTemp(Fn); }
+	/**
+	 * ⛔ C9 API-FOOD-016：日代谢四参数 resolver（MOD-FOOD 数值 owner）。
+	 * S4 计账仍唯一在本组件 DailySettlement（I-9）；本接缝只取参数，未绑定 = C4 行为（读 DT_PressureCfg 三行）。
+	 */
+	void SetMetabolismResolver(TFunction<FAnjiaoMetabolismParams()> Fn) { MetabolismResolver = MoveTemp(Fn); }
+	/**
+	 * ⛔ C9 API-FOOD-015/010：体力恢复修正贡献项注入（千分比；缺粮档/撑胀）。
+	 * 取整口径仍归本组件（OPEN-0223）；SourceId 撤销幂等。ExpireSimSeconds<0 = 常驻直到撤销。
+	 */
+	void InjectVigorRegenModifier(int32 RatioPermille, FName SourceId, int64 ExpireSimSeconds);
+	/** 撤销体力恢复修正贡献项（按 SourceId，幂等）。 */
+	void RevokeVigorRegenModifier(FName SourceId);
 
 #if WITH_DEV_AUTOMATION_TESTS
 	/**
@@ -158,4 +171,18 @@ private:
 	TFunction<int32()> HitDieFixedResolver;
 	TFunction<int64()> SimSecondsResolver;
 	TFunction<FAnjiaoArmorClassInputs()> EquipAcProvider;
+	/** ⛔ C9 日代谢四参数 resolver（MOD-FOOD 数值 owner；未绑定 = C4 行为读 DT_PressureCfg）。 */
+	TFunction<FAnjiaoMetabolismParams()> MetabolismResolver;
+
+	/**
+	 * C9 体力恢复修正贡献项（千分比；缺粮档/撑胀注入）。非持久化（读档后由 MOD-FOOD 经档沿重注入）。
+	 * 取整口径归本组件（OPEN-0223）；本清单只承载比率，合算在 ApplyVigorRegenTick 一处。
+	 */
+	struct FVigorRegenModifier
+	{
+		int32 RatioPermille = 1000;
+		FName SourceId;
+		int64 ExpireSimSeconds = -1;
+	};
+	TArray<FVigorRegenModifier> VigorRegenModifiers;
 };

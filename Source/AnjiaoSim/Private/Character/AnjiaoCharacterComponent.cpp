@@ -485,11 +485,19 @@ void UAnjiaoCharacterComponent::DailySettlement(int64 AnchorSimSeconds)
 	// 补算周期规则到当期（与快进同链；幂等，next-due 已过则 n=0）。
 	AdvancePressuresTo(AnchorSimSeconds);
 
-	// 扣当日代谢（↑ INT-HUNGER-RATE：40 + CON×2，单日封顶 80；base/per-mod/cap 读行）。
-	// 长休倍率（×0.5）归 SEQ-REST（C5+），本步按正常代谢；均摊一日一次结算，不另设每秒扣减（避免 I-9 双算）。
-	const int32 MetaBase = CfgScalar(CapHungerMetaBase);
+	// 扣当日代谢（↑ INT-HUNGER-RATE：40 + CON×2，单日封顶 80）。
+	// C9：数值 owner 归 MOD-FOOD（API-FOOD-016 四参数）；resolver 已绑定 → 用其基础量/封顶，
+	//     体质调整值增量仍由本组件计账（I-9：计账唯一在此，MOD-FOOD 只出参数不算总量）。
+	//     未绑定 = C4 行为（读 DT_PressureCfg 三行）。长休倍率归 SEQ-REST，本步按正常代谢。
+	int32 MetaBase = CfgScalar(CapHungerMetaBase);
+	int32 DailyCap = CfgScalar(CapHungerDaily);
+	if (MetabolismResolver.IsSet())
+	{
+		const FAnjiaoMetabolismParams Params = MetabolismResolver();
+		MetaBase = Params.BaseDaily;
+		DailyCap = Params.DailyCap;
+	}
 	const int32 MetaPerMod = CfgScalar(MultHungerMetaPerMod);
-	const int32 DailyCap = CfgScalar(CapHungerDaily);
 	const int32 Metabolism = FMath::Min(MetaBase + AbilityModOf(EAnjiaoAbility::CON) * MetaPerMod, DailyCap);
 	ApplyHungerDelta(-Metabolism, FName(TEXT("API-CHR-DAILY")));
 
@@ -539,7 +547,20 @@ void UAnjiaoCharacterComponent::ApplyVigorRegenTick()
 		return; // 满值停止恢复（41 SM-VIGOR）
 	}
 
-	const int32 Numer = BaseNum * MultNum;
+	// C9 体力恢复修正贡献项（缺粮档/撑胀；千分比连乘，取整口径仍归本组件 OPEN-0223）。
+	// 过期项先清理（绝对到期时刻；常驻项 Expire<0 不清）。
+	const int64 NowSeconds = CurrentSimSeconds();
+	VigorRegenModifiers.RemoveAll([NowSeconds](const FVigorRegenModifier& M)
+	{
+		return M.ExpireSimSeconds >= 0 && NowSeconds >= M.ExpireSimSeconds;
+	});
+	int64 ExternalPermille = 1000;
+	for (const FVigorRegenModifier& M : VigorRegenModifiers)
+	{
+		ExternalPermille = ExternalPermille * M.RatioPermille / 1000; // floor（千分比连乘）
+	}
+
+	const int32 Numer = static_cast<int32>(static_cast<int64>(BaseNum) * MultNum * ExternalPermille / 1000);
 	const int32 Denum = Rate->Denum * MultDen;
 	int32 Acc = Pressures.RegenAccumulators.Contains(EAnjiaoPressureId::VIGOR) ? Pressures.RegenAccumulators[EAnjiaoPressureId::VIGOR] : 0;
 
@@ -684,4 +705,25 @@ void UAnjiaoCharacterComponent::FlushBandEvents(int64 AtSimSeconds)
 	}
 	bInBandTransaction = false;
 	TransactionFirstBands.Reset();
+}
+
+// ============================================================ C9 体力恢复修正贡献项（API-FOOD-015/010）
+
+void UAnjiaoCharacterComponent::InjectVigorRegenModifier(int32 RatioPermille, FName SourceId, int64 ExpireSimSeconds)
+{
+	// 同 SourceId 幂等替换（缺粮档沿重注入/撑胀覆盖）；取整口径归本组件（OPEN-0223）。
+	checkf(!SourceId.IsNone(), TEXT("[Anjiao] InjectVigorRegenModifier: SourceId required."));
+	if (SourceId.IsNone()) { return; }
+	VigorRegenModifiers.RemoveAll([&SourceId](const FVigorRegenModifier& M) { return M.SourceId == SourceId; });
+	FVigorRegenModifier Modifier;
+	Modifier.RatioPermille = RatioPermille;
+	Modifier.SourceId = SourceId;
+	Modifier.ExpireSimSeconds = ExpireSimSeconds;
+	VigorRegenModifiers.Add(Modifier);
+}
+
+void UAnjiaoCharacterComponent::RevokeVigorRegenModifier(FName SourceId)
+{
+	// 幂等撤销（不存在返回不报错）。
+	VigorRegenModifiers.RemoveAll([&SourceId](const FVigorRegenModifier& M) { return M.SourceId == SourceId; });
 }

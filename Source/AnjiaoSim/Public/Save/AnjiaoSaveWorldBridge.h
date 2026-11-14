@@ -18,6 +18,8 @@ class UAnjiaoCombatSubsystem;
 class UAnjiaoWorldIndexSubsystem;
 class UAnjiaoActionGateSubsystem;
 class UAnjiaoProgressionComponent;
+class UAnjiaoFacilitySubsystem;
+class UAnjiaoFoodSubsystem;
 
 UCLASS()
 class ANJIAOSIM_API UAnjiaoSaveWorldBridge : public UWorldSubsystem, public IAnjiaoSaveBridge
@@ -39,7 +41,8 @@ public:
 	/** 测试夹具注入口：直注各 writer 宿主（绕过世界子系统自动收集）。 */
 	void InitializeForTest(UAnjiaoClockSubsystem* InClock, UAnjiaoPressureTickService* InPressure,
 		UAnjiaoItemSubsystem* InItem, UAnjiaoCombatSubsystem* InCombat, UAnjiaoWorldIndexSubsystem* InWorldIndex,
-		UAnjiaoActionGateSubsystem* InGate = nullptr, UAnjiaoProgressionComponent* InProgression = nullptr);
+		UAnjiaoActionGateSubsystem* InGate = nullptr, UAnjiaoProgressionComponent* InProgression = nullptr,
+		UAnjiaoFacilitySubsystem* InFacility = nullptr, UAnjiaoFoodSubsystem* InFood = nullptr);
 #endif
 
 private:
@@ -51,4 +54,6 @@ private:
 	TWeakObjectPtr<UAnjiaoWorldIndexSubsystem> WorldIndex;// World 级（已探索区块面）
 	TWeakObjectPtr<UAnjiaoActionGateSubsystem> ActionGate; // World 级（C8 #17 SEC-INP）
 	TWeakObjectPtr<UAnjiaoProgressionComponent> Progression; // Actor 级（C8 #16 SEC-CLS，经主角色取）
+	TWeakObjectPtr<UAnjiaoFacilitySubsystem> Facility; // World 级（C9 #13 SEC-FACILITY）
+	TWeakObjectPtr<UAnjiaoFoodSubsystem> Food;         // World 级（C9 #14 SEC-FOOD）
 };

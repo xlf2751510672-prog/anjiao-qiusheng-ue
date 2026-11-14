@@ -6,11 +6,16 @@
 #include "World/AnjiaoClockSubsystem.h"
 #include "World/AnjiaoWorldIndexSubsystem.h"
 #include "Character/AnjiaoPressureTickService.h"
+#include "Services/AnjiaoCombatApi.h"
 #include "Combat/AnjiaoCombatSubsystem.h"
 #include "Combat/AnjiaoDiceService.h"
 #include "Item/AnjiaoItemSubsystem.h"
 #include "Input/AnjiaoActionGateSubsystem.h"
 #include "Progression/AnjiaoProgressionComponent.h"
+#include "Facility/AnjiaoFacilitySubsystem.h"
+#include "Food/AnjiaoFoodSubsystem.h"
+#include "Character/AnjiaoCharacterComponent.h"
+#include "Combat/AnjiaoDamageableComponent.h"
 #include "AnjiaoSaveSubsystem.h"
 #include "Save/AnjiaoSaveWorldBridge.h"
 #include "Misc/Paths.h"
@@ -92,7 +97,10 @@ void AnjiaoAssemblyRoot::AssembleWorld(UWorld* World)
 	//    LoadActionConfig 在 SEQ-BOOT 显式调用；缺行启动断言报 OPEN-0008/0016（GWT-INP-05）。
 	//    战斗态读数（API-INP-005）注入进程级 Save 会话（SetCombatReadout）⇒ CanSaveNow 闸门兑现（GWT-SAV-11）。
 	//    成长组件（MOD-CLS）是 Actor 级，随角色 Pawn 生成（创建链 B15）；本批经装配根挂采集/移动组件。
-	// ⛔ 接缝 C9（MOD-BLD/MOD-FOOD）：设施调度/食谱腐坏 → ANJIAO_BIND_API_WORLD(...)
+	// ✅ C9（MOD-BLD/MOD-FOOD）已兑现：设施调度（API-BLD-001~020 + S3/S6）+ 食谱/腐坏/日代谢（API-FOOD-001~016 + S2）。
+	//    绑定 id = "FacilityService"/"FoodService"；宿主 World 级。LoadXxxConfig 在 SEQ-BOOT 显式调用；
+	//    缺行启动断言报 OPEN-0008（GWT-BLD-07/GWT-FOOD-07）。日结算经时钟 provider 钩子（S2/S3/S6，零新 JOB）。
+	//    腐坏结算订阅 EVT-ITEM-004（Settler=MOD-FOOD）；日代谢四参数经角色 MetabolismResolver 注入（计账仍归 CHR）。
 	// ⛔ 接缝 C10（MOD-ECO/MOD-MGC）：生态结算/法术增益位 → ANJIAO_BIND_API_WORLD(...)
 	// ⛔ 接缝 C11（MOD-ECON/MOD-DUN）：定价交易/地牢撤离（冻结项零代码）→ ANJIAO_BIND_API_WORLD(...)
 	// ============================================================================
@@ -153,6 +161,93 @@ void AnjiaoAssemblyRoot::AssembleWorld(UWorld* World)
 		ClockForGate->RegisterActionTickProvider(MoveTemp(ActionProvider));
 	}
 
+	// C9：设施调度（World 级）+ 食物主体（World 级）+ 日结算 provider 注册 + 上游接缝注入。
+	UAnjiaoFacilitySubsystem* Facility = World->GetSubsystem<UAnjiaoFacilitySubsystem>();
+	checkf(Facility, TEXT("[Anjiao] AssembleWorld: UAnjiaoFacilitySubsystem missing — host whitelist broken (D-1)."));
+	UAnjiaoClockSubsystem* ClockForFacility = GI ? GI->GetSubsystem<UAnjiaoClockSubsystem>() : nullptr;
+	Facility->SetClock(ClockForFacility);
+	Facility->SetItemApi(Item);
+	Facility->SetContentApi(GI ? GI->GetSubsystem<UAnjiaoContentSubsystem>() : nullptr);
+	// 角色接口经主角色取（创建链 B15 生成；未生成则 nullptr，开工前置校验跳过）。
+	if (UAnjiaoCharacterComponent* PrimaryChar = Pressure->GetPrimaryCharacter())
+	{
+		Facility->SetCharacterApi(PrimaryChar);
+	}
+	Facility->LoadFacilityConfig(); // SEQ-BOOT：设施配置一次成型；缺行启动断言报 OPEN-0008（GWT-BLD-07）。
+	ANJIAO_BIND_API_WORLD(FName(TEXT("FacilityService")), Facility);
+
+	UAnjiaoFoodSubsystem* Food = World->GetSubsystem<UAnjiaoFoodSubsystem>();
+	checkf(Food, TEXT("[Anjiao] AssembleWorld: UAnjiaoFoodSubsystem missing — host whitelist broken (D-1)."));
+	Food->SetClock(ClockForFacility);
+	Food->SetItemApi(Item);
+	Food->SetFacilityApi(Facility);
+	Food->SetContentApi(GI ? GI->GetSubsystem<UAnjiaoContentSubsystem>() : nullptr);
+	if (UAnjiaoCharacterComponent* PrimaryCharForFood = Pressure->GetPrimaryCharacter())
+	{
+		Food->SetCharacterApi(PrimaryCharForFood);
+		// 日代谢四参数 resolver（API-FOOD-016 → API-CHR-DAILY；计账仍唯一在 CHR，I-9）。
+		TWeakObjectPtr<UAnjiaoFoodSubsystem> WeakFood(Food);
+		PrimaryCharForFood->SetMetabolismResolver([WeakFood]() -> FAnjiaoMetabolismParams
+		{
+			UAnjiaoFoodSubsystem* F = WeakFood.Get();
+			return F ? F->GetDailyMetabolism() : FAnjiaoMetabolismParams();
+		});
+		// 撑胀/缺粮档体力恢复修正（API-FOOD-015/010 → API-CHR-009；千分比贡献项，取整归 CHR）。
+		TWeakObjectPtr<UAnjiaoCharacterComponent> WeakChar(PrimaryCharForFood);
+		Food->SetSatietyVigorSink([WeakChar](int32 RatioPermille, int64 ExpireSimSeconds)
+		{
+			if (UAnjiaoCharacterComponent* C = WeakChar.Get())
+			{
+				C->InjectVigorRegenModifier(RatioPermille, FName(TEXT("FOOD-SATIETY")), ExpireSimSeconds);
+			}
+		});
+	}
+	// 骰子/可伤接口（风险掷骰 INV-01 / 毒素伤害 INV-02；可伤组件经主角色取）。
+	if (Combat != nullptr)
+	{
+		const TSharedRef<FAnjiaoDiceService> DiceRef = Combat->GetDiceService();
+		Food->SetDiceApi(&DiceRef.Get()); // FAnjiaoDiceService : IAnjiaoDiceApi（派生→基类）
+	}
+	if (UAnjiaoCharacterComponent* PrimaryCharForDmg = Pressure->GetPrimaryCharacter())
+	{
+		if (UAnjiaoDamageableComponent* Dmg = PrimaryCharForDmg->GetOwner()->FindComponentByClass<UAnjiaoDamageableComponent>())
+		{
+			Food->SetDamageableApi(Dmg);
+		}
+	}
+	Food->LoadFoodConfig(); // SEQ-BOOT：食物配置一次成型；缺行启动断言报 OPEN-0008（GWT-FOOD-07）。
+	ANJIAO_BIND_API_WORLD(FName(TEXT("FoodService")), Food);
+
+	// C9 日结算 provider（S2/S3/S6；弱引用捕获，宿主销毁自动失效；零新 JOB，同 C4 压力 provider 手法）。
+	if (ClockForFacility != nullptr)
+	{
+		TWeakObjectPtr<UAnjiaoFoodSubsystem> WeakFoodForDaily(Food);
+		TWeakObjectPtr<UAnjiaoFacilitySubsystem> WeakFacilityForDaily(Facility);
+		FAnjiaoDailySettleProvider DailyProvider;
+		DailyProvider.FoodDaily = [WeakFoodForDaily](int64 AnchorSimSeconds)
+		{
+			if (UAnjiaoFoodSubsystem* F = WeakFoodForDaily.Get())
+			{
+				F->DailySettlement(AnchorSimSeconds);
+			}
+		};
+		DailyProvider.BldDaily = [WeakFacilityForDaily](int64 AnchorSimSeconds)
+		{
+			if (UAnjiaoFacilitySubsystem* Fac = WeakFacilityForDaily.Get())
+			{
+				Fac->DailySettlement(AnchorSimSeconds);
+			}
+		};
+		DailyProvider.BldAssess = [WeakFacilityForDaily](int64 AnchorSimSeconds)
+		{
+			if (UAnjiaoFacilitySubsystem* Fac = WeakFacilityForDaily.Get())
+			{
+				Fac->AssessSettlement(AnchorSimSeconds);
+			}
+		};
+		ClockForFacility->RegisterDailySettleProvider(MoveTemp(DailyProvider));
+	}
+
 	// C7：面采集/回写桥（World 级）+ 注入进程级 Save 会话（桥在 Sim，Save 不依赖 Sim，B-3）。
 	UAnjiaoSaveWorldBridge* SaveBridge = World->GetSubsystem<UAnjiaoSaveWorldBridge>();
 	checkf(SaveBridge, TEXT("[Anjiao] AssembleWorld: UAnjiaoSaveWorldBridge missing — host whitelist broken (D-1)."));
@@ -179,7 +274,7 @@ void AnjiaoAssemblyRoot::AssembleWorld(UWorld* World)
 	}
 
 	UE_LOG(LogTemp, Log,
-		TEXT("[Anjiao] Assembly root (world '%s'): 7 API services bound (WorldIndex C3, CharacterPressure C4, CombatDice+CombatService C5, ItemService C6, ActionGate C8, SaveWorldBridge C7); combat readout injected; C9~C11 seams remain at this single site (D-7)."),
+		TEXT("[Anjiao] Assembly root (world '%s'): 9 API services bound (WorldIndex C3, CharacterPressure C4, CombatDice+CombatService C5, ItemService C6, ActionGate C8, FacilityService+FoodService C9, SaveWorldBridge C7); combat readout + daily settle providers injected; C10~C11 seams remain at this single site (D-7)."),
 		*GetNameSafe(World));
 }
 

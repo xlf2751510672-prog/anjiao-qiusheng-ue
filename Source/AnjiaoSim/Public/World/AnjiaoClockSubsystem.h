@@ -103,6 +103,24 @@ struct FAnjiaoActionTickProvider
 	bool IsBound() const { return GetNextDue.IsSet(); }
 };
 
+/**
+ * FAnjiaoDailySettleProvider — C9 MOD-FOOD/MOD-BLD 向日链登记的日结算提供者（S2/S3/S6）。
+ * 时钟只调这些函数、不含任何食物/设施规则（I-10：MOD-WRL 零规则零数值）；不新增 JOB-*（日链仍是 JOB-DAILY-TICK）。
+ * 由 World 级宿主在 LoadXxxConfig 时注册（弱引用捕获）、Deinitialize 清除；进程级时钟跨 World。
+ * FoodDaily = S2（API-FOOD-DAILY）；BldDaily = S3（API-BLD-DAILY）；BldAssess = S6（API-BLD-DAILY-ASSESS）。
+ * 未绑定 = 桩步（RunStubStep 记未结算，不静默返回成功，SEQ §3）。
+ */
+struct FAnjiaoDailySettleProvider
+{
+	TFunction<void(int64)> FoodDaily;
+	TFunction<void(int64)> BldDaily;
+	TFunction<void(int64)> BldAssess;
+
+	bool IsFoodBound() const { return FoodDaily.IsSet(); }
+	bool IsBldBound() const { return BldDaily.IsSet(); }
+	bool IsAssessBound() const { return BldAssess.IsSet(); }
+};
+
 UCLASS()
 class ANJIAOSIM_API UAnjiaoClockSubsystem : public UGameInstanceSubsystem, public IAnjiaoClockApi, public FTickableGameObject
 {
@@ -173,6 +191,13 @@ public:
 	void RegisterActionTickProvider(FAnjiaoActionTickProvider Provider);
 	/** 清除动作 provider（门控 Deinitialize 调用；清除后 AdvanceTo 不含动作边界）。 */
 	void ClearActionTickProvider();
+
+	// ---- C9 日结算提供者（MOD-FOOD/MOD-BLD 经此接入 S2/S3/S6，时钟不含规则 I-10；零新 JOB） ----
+
+	/** 注册日结算 provider（食物/设施宿主装配根注册；按函数粒度合并，重复绑定同一函数即断言）。 */
+	void RegisterDailySettleProvider(FAnjiaoDailySettleProvider Provider);
+	/** 清除日结算 provider（宿主 Deinitialize 调用；清除后对应步退回桩）。 */
+	void ClearDailySettleProvider();
 
 	/** 队列只读面（诊断/存档汇总用；C7 存档接线时取整队）。 */
 	const TArray<FAnjiaoExpiryEntry>& GetExpiryQueue() const { return ExpiryQueue; }
@@ -293,6 +318,9 @@ private:
 
 	/** C8 T1 动作节拍提供者（MOD-INP 注册；未绑定 = C3 行为，AdvanceTo 不含动作边界）。 */
 	FAnjiaoActionTickProvider ActionProvider;
+
+	/** C9 日结算提供者（MOD-FOOD/MOD-BLD 注册；未绑定 = 桩步，S2/S3/S6 记未结算）。 */
+	FAnjiaoDailySettleProvider DailySettleProvider;
 
 	/** C6 到期事务钩子（MOD-ITEM 注册；未绑定 = C3 行为，AdvanceTo 不包事务）。 */
 	TFunction<void()> ExpiryBeginTransaction;

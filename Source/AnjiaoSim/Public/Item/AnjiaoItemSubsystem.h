@@ -109,6 +109,13 @@ public:
 	/** 超重扣体力标记位（供 JOB-PRESSURE-TICK 经 API-CHR-009 读；本模块不自起周期，SM-ENCUMBRANCE）。 */
 	bool IsOverloadVigorDrainActive() const { return bOverloadDrain; }
 
+	/**
+	 * C9 API-BLD-018 维修执行侧专用：RepairCount 递增（只能加一）。
+	 * 这是 MOD-ITEM 之外唯一被允许改的装备侧字段（GWT-ITEM-02 / GWT-BLD-06 唯一例外）；
+	 * 耐久当前值的实际恢复仍归 API-ITEM-011 之外的维修路径，本口不写 CurrentDura。
+	 */
+	void IncrementRepairCount(int64 InstanceId);
+
 	// ---- C7 存档采集/恢复口（生产路径；MOD-SAV 经桥调用，唯一 writer 仍是本子系统） ----
 
 	/** 五面整体取出（W5 收面的 MOD-ITEM 份；只读值拷贝，发号器随面取出）。 */
