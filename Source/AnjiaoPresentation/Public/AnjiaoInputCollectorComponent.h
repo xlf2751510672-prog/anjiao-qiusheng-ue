@@ -13,6 +13,7 @@
 class UInputAction;
 class UInputMappingContext;
 class IAnjiaoInputApi;
+class UAnjiaoUiService;
 struct FInputActionValue;
 
 UCLASS(ClassGroup = (Anjiao), meta = (BlueprintSpawnableComponent))
@@ -30,6 +31,9 @@ public:
 	/** 注入门控接口（装配根 D-7 经注册表取 IAnjiaoInputApi；采集侧不依赖 Sim）。 */
 	void SetInputApi(IAnjiaoInputApi* InApi) { InputApi = InApi; }
 
+	/** 注入 UI 服务（C12：攻击键经 EVT-UI-001 意图回模拟层，采集侧译意图后发布，契约 41）。 */
+	void SetUiService(UAnjiaoUiService* InService) { UiService = InService; }
+
 	/** 配置 Enhanced Input 资产（键位 ⛔OPEN-0248 留接缝；本批只接绑定形状，具体键值归内容批）。 */
 	void ConfigureInput(UInputMappingContext* InContext, UInputAction* InAttackAction, UInputAction* InMoveAction);
 
@@ -42,6 +46,9 @@ private:
 
 	/** 门控接口（装配根注入；未注入则按键无副作用，不猜）。 */
 	IAnjiaoInputApi* InputApi = nullptr;
+
+	/** UI 服务（C12：攻击意图经 EVT-UI-001 发布；未注入则回退直调门控，兼容 C8 测试）。 */
+	TObjectPtr<UAnjiaoUiService> UiService;
 
 	/** Enhanced Input 绑定句柄（零 RUN-*）。 */
 	UPROPERTY(Transient)

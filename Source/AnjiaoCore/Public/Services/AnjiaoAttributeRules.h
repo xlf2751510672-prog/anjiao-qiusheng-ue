@@ -23,4 +23,29 @@ namespace AnjiaoAttributeRules
 	 * N=1 时偏低为空（LowTo=0 < LowFrom=1），偏高=1…1。
 	 */
 	ANJIAOCORE_API FAnjiaoRingTierSplit GetRingTierSplit(int32 MaxSlotLevel);
+
+	// ---- C12 创建链与 HP 现算（SEQ-CHAR-CREATE / API-CHT-005 上限解析；↑ 需/12-character 3.1.2d / 需/15-class 5.1） ----
+
+	/**
+	 * 点购单项累计消耗（↑ 需/12-character 3.1.2d 第 1 步消耗表 [已定]）。
+	 * Score∈[8,17]；8→0 … 13→5、14→7、15→9、16→11、17→14。越界返回 −1（调用方拒绝，不静默钳值）。
+	 * 本函数是消耗表唯一落点（创建链校验与 UI 余额预览共用，禁第二处抄表）。
+	 */
+	ANJIAOCORE_API int32 PointBuyCostOf(int32 Score);
+
+	/**
+	 * 点购整组校验（↑ 需/12-character 3.1.2d / 3.1.3 [已定]：27 点预算、六项初始 8、单项上限 17）。
+	 * 六项恰满、各项 ∈[8,17]、累计消耗 ≤ 预算 ⇒ true；否则 false（调用方拒绝 + 零写入，GWT-CREATE-03）。
+	 * 预算/初始/上限经参数传入（创建链从配置行读，本函数不裸写阈值）。
+	 */
+	ANJIAOCORE_API bool ValidatePointBuy(const TMap<EAnjiaoAbility, int32>& Scores,
+		int32 Budget, int32 MinScore, int32 MaxScore);
+
+	/**
+	 * 等级 HP 上限现算（↑ 需/15-class 5.1「每级 HP 固定值」[已定]，派生不落盘 GWT-SAV-07）。
+	 * 1 级 = 2×固定值 + 体质调整值 + 力量调整值；2 级起每级增量 = 固定值 + 体质调整值 + 力量加成，
+	 * 力量加成 = max(0, floor(力量调整值/2))（2 级起改用半值）。固定值经 API-CLS-003 查表传入。
+	 * Level≥1；体质/力量调整值经 API-CHR-002 传入。本函数是 HP 上限式唯一落点（MaxHp 解析器消费）。
+	 */
+	ANJIAOCORE_API int32 MaxHpOf(int32 Level, int32 HpFixedPerLevel, int32 ConModifier, int32 StrModifier);
 }

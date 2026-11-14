@@ -363,6 +363,17 @@ FAnjiaoStackContribution UAnjiaoProgressionComponent::GetAttackIntervalContribut
 		Cfg.FindRow(AnjiaoClsCfgIds::FeatureExtraAttackImproved));
 }
 
+bool UAnjiaoProgressionComponent::AllocateAbilityPoint(EAnjiaoAbility Attr, int32 NewScore)
+{
+	// C12 EVT-UI-008：只发起请求，经接缝转交 MOD-CHR 校验余额并写基础值 + 消费余额（writer 唯一 MOD-CHR）。
+	// 本组件零 RUN-CHR-ATTRIBUTES 赋值（GWT-CLS-02）；未绑定接缝 ⇒ false（不静默改属性）。
+	if (!AllocatePointSink.IsSet())
+	{
+		return false;
+	}
+	return AllocatePointSink(Attr, NewScore);
+}
+
 // ---------------------------------------------------------------- 测试夹具
 
 #if WITH_DEV_AUTOMATION_TESTS

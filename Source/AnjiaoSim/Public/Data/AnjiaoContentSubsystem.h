@@ -36,6 +36,9 @@ public:
 	virtual const FAnjiaoAssetBindingRow* FindAssetBinding(FName AssetId) const override;
 	virtual const TArray<FName>& GetMissingRows() const override;
 
+	/** C12 只读快照访问（创建链起始装备遍历用；只读，快照永不重建 ADR-S-0012 D-2）。 */
+	const FAnjiaoContentSnapshot& GetSnapshot() const { return Snapshot; }
+
 private:
 	/** 内容快照（63 §2.9）：普通成员，非 UPROPERTY ⇒ 不参与 GC/序列化。 */
 	FAnjiaoContentSnapshot Snapshot;

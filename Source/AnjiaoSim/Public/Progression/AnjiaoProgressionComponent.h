@@ -72,6 +72,19 @@ public:
 	void SetSimSecondsResolver(TFunction<int64()> Fn) { SimSecondsResolver = MoveTemp(Fn); }
 	/** ⛔ MOD-CHT（✅OPEN-0225）：升级 HP 回满转交（每升一级调一次；未绑定则只记账不回满，接缝）。 */
 	void SetLevelUpHpSink(TFunction<void(int32)> Fn) { LevelUpHpSink = MoveTemp(Fn); }
+	/**
+	 * ⛔ C12 API-CHR-003 加点消费转交（EVT-UI-008 → MOD-CHR）：把玩家选定的基础值与增量交给角色组件，
+	 * 由 MOD-CHR 校验可分配余额并消费（writer 唯一 MOD-CHR，GWT-CLS-02）。返回 true=已分配。
+	 * 未绑定 ⇒ AllocateAbilityPoint 返回 false（接缝，不静默改属性）。
+	 */
+	void SetAllocatePointSink(TFunction<bool(EAnjiaoAbility, int32)> Fn) { AllocatePointSink = MoveTemp(Fn); }
+
+	/**
+	 * C12 成长节点自由分配（EVT-UI-008 → API-CHR-003；↑ 需/12-character 3.1.2b）。
+	 * 只发起请求：经 AllocatePointSink 转交 MOD-CHR 校验余额并写基础值 + 消费 DistributablePoints。
+	 * 本组件零 RUN-CHR-ATTRIBUTES 赋值（GWT-CLS-02）；余额不足/越界由 MOD-CHR 拒绝。
+	 */
+	bool AllocateAbilityPoint(EAnjiaoAbility Attr, int32 NewScore);
 
 #if WITH_DEV_AUTOMATION_TESTS
 	/** 测试夹具注入口（仅测试编译期可见）：直构配置视图 + 初始成长面，绕过资产加载与创建链 B15。 */
@@ -108,4 +121,5 @@ private:
 	TFunction<void(int32, FName)> PointsRequestSink;
 	TFunction<int64()> SimSecondsResolver;
 	TFunction<void(int32)> LevelUpHpSink;
+	TFunction<bool(EAnjiaoAbility, int32)> AllocatePointSink;
 };

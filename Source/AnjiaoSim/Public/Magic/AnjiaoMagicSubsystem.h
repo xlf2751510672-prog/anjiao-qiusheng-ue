@@ -93,6 +93,12 @@ public:
 	// ---- 长休批量恢复（SEQ-REST L7 caller，OPEN-0242 已决：一次性回满全部环位绕过阈值） ----
 	void RecoverAllSlotsLongRest();
 
+	/**
+	 * C12 角色就位后重订阅（创建链/读档生成角色后由装配根调用；LoadMagicConfig 时角色未就位）。
+	 * 幂等：先撤旧句柄再订阅受击/跨零/长休三条沿（与生产 LoadMagicConfig 同路径）。
+	 */
+	void ResubscribeCharacterEvents();
+
 #if WITH_DEV_AUTOMATION_TESTS
 	void InitializeWithConfigForTest(FAnjiaoMgcCfgView&& View, UAnjiaoClockSubsystem* InClock, const IAnjiaoContentApi* InContent);
 #endif

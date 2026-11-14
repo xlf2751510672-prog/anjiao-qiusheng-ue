@@ -12,6 +12,8 @@
 #include "Services/AnjiaoItemApi.h"
 #include "Services/AnjiaoCharacterApi.h"
 #include "Services/AnjiaoContentApi.h"
+#include "State/AnjiaoInputState.h"
+#include "State/AnjiaoUiState.h"
 #include "Item/AnjiaoItemCfgView.h"
 #include "AnjiaoItemSubsystem.generated.h"
 
@@ -98,6 +100,22 @@ public:
 	 * 单玩家首版：一个 World 一个角色（多人预留不在此批，ADR-S-0025）。
 	 */
 	void RegisterCharacter(UAnjiaoCharacterComponent* Comp);
+
+	// ---- C12 换装意图消费（EVT-UI-005；先报价 → 起锁 → 锁内执行，ADR-S-0021 D-5） ----
+
+	/** ⛔ API-INP-001：起锁接缝（换装动作行经 SWAP-LOCK-* 映射；装配根注入）。 */
+	void SetSwapBeginActionFn(TFunction<FAnjiaoActionQuote(const FAnjiaoActionIntent&)> Fn) { SwapBeginActionFn = MoveTemp(Fn); }
+	/** ⛔ API-INP-005：战斗态读数接缝（护甲饰品非战斗才可换；装配根注入）。 */
+	void SetSwapCombatReadoutFn(TFunction<bool()> Fn) { SwapCombatReadoutFn = MoveTemp(Fn); }
+	/** ⛔ SWAP-LOCK-* 槽位→动作行映射接缝（装配根从 DT_ActionCfg 注入；未绑定 ⇒ 不起锁直接执行）。 */
+	void SetSwapActionRowResolver(TFunction<FName(EAnjiaoSlot)> Fn) { SwapActionRowResolver = MoveTemp(Fn); }
+
+	/**
+	 * C12 换装意图入口（MOD-ITEM 消费 EVT-UI-005）：先 API-ITEM-020 报价（只读）→ 战斗准入校验
+	 * （bAllowedInCombat=false 且战斗态 ⇒ 拒绝零写表）→ 经 API-INP-001 起锁（SWAP-LOCK-* 行）→ 锁内 Equip/Unequip。
+	 * 返回报价（含 FailReasonRowId）；结构性校验不过/战斗态拒绝 ⇒ 零写表（GWT-UI-06）。
+	 */
+	FAnjiaoSwapQuote HandleSwapIntent(const FAnjiaoUiSwapIntent& Intent);
 
 	// ---- RUN-* 只读面（C7 存档汇总 / 判据用；唯一 writer 仍是本子系统写入口） ----
 	const FAnjiaoItemInstances& GetInstances() const { return Instances; }
@@ -212,6 +230,9 @@ private:
 	/** SWAP-* 行查找（按槽；缺行断言报 OPEN-0008）。 */
 	const FAnjiaoItemCfgRow* RequireSwapRow(EAnjiaoSlot Slot) const;
 
+	/** C12 只读卸装报价（换装意图先报价用；零写入，出耗时/战斗准入位）。 */
+	FAnjiaoSwapQuote UnequipQuoteOnly(EAnjiaoSlot Slot) const;
+
 	/** 到期回调（JOB-EXPIRY-TICK 分派；按 Settler 分派，装备时间型走 011）。 */
 	void OnExpiry(const FAnjiaoExpiryEntry& Entry);
 	/** 腐坏/锈蚀等到期绑定投递（经 API-WRL-007 换算绝对秒；同实例再投取代）。 */
@@ -251,6 +272,11 @@ private:
 	TFunction<int64()> SimSecondsResolver;
 	const IAnjiaoContentApi* Content = nullptr;
 	TWeakObjectPtr<UAnjiaoClockSubsystem> Clock;
+
+	/** C12 换装意图接缝（⛔ 未绑定即断言报号/保守拒绝）。 */
+	TFunction<FAnjiaoActionQuote(const FAnjiaoActionIntent&)> SwapBeginActionFn;
+	TFunction<bool()> SwapCombatReadoutFn;
+	TFunction<FName(EAnjiaoSlot)> SwapActionRowResolver;
 
 	/** 超重扣体力标记位（SM-ENCUMBRANCE 置/清；JOB-PRESSURE-TICK 读）。 */
 	bool bOverloadDrain = false;

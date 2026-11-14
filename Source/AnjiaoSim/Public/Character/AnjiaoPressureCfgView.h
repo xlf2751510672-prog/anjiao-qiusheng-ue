@@ -78,4 +78,17 @@ namespace AnjiaoPressureCfgIds
 	inline const FName FlagSanityDecay = FName(TEXT("PRS-FLAG-SANITY-DECAY"));
 	inline const FName FlagOverloadDrain = FName(TEXT("PRS-FLAG-OVERLOAD-DRAIN"));
 	inline const FName FlagSpawnRoll = FName(TEXT("PRS-FLAG-SPAWN-ROLL"));
+
+	// ---- C12 SEQ-REST 休息参数行（结构锚点；行值 ⛔OPEN-0008 归内容导入批，缺行触发式断言报号） ----
+	// 复用既有表通用标量载体（Numer/Denum），不新建表、不新增列（ADR-S-0026 D-3）。
+	// 短休时长（PERIOD；Numer=绝对模拟秒，↑ 需/13-combat 2.3.8 [初值]）。
+	inline const FName RestShortDuration = FName(TEXT("PRS-PERIOD-REST-SHORT"));
+	// 短休体力恢复比例（MULT；Numer/Denum=占最大体力比例，↑ 需/13-combat 2.3.8 半量）。
+	inline const FName RestShortVigorRatio = FName(TEXT("PRS-MULT-REST-SHORT-VIGOR"));
+	// 长休 HP 恢复比例（MULT；Numer/Denum=占最大 HP 比例，无床载体取下限，↑ 需/13-combat 2.3.8）。
+	inline const FName RestLongHpRatio = FName(TEXT("PRS-MULT-REST-LONG-HP"));
+	// 长休理智恢复量（CAP；Numer=点数，受日增封顶 INV-05，↑ 需/13-combat 2.3.8）。
+	inline const FName RestLongSanityAmount = FName(TEXT("PRS-CAP-REST-LONG-SANITY"));
+	// 长休代谢倍率（MULT；Numer/Denum，↑ 需/12-character 3.5.1 ×0.5；与 FOOD METAB-LONGREST 同口径，CHR 计账消费）。
+	// 复用既有 MultLongRestMetabolism（PRS-MULT-LONGREST-METABOLISM），不另立第二行。
 }

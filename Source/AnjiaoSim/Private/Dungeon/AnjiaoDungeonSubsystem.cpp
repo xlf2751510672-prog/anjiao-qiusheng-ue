@@ -647,6 +647,16 @@ void UAnjiaoDungeonSubsystem::ResolveHardcoreDeath(FAnjiaoDeathOutcome& Out)
 	DeathSubscribers.Broadcast(Event);
 }
 
+void UAnjiaoDungeonSubsystem::ResubscribeCharacterEvents()
+{
+	// C12：角色就位后重订阅死亡沿（幂等；先撤旧句柄再订阅，与生产 LoadDunConfig 同路径）。
+	if (Damageable != nullptr)
+	{
+		if (HpZeroCrossedHandle.IsValid()) { Damageable->OnHpZeroCrossed().Remove(HpZeroCrossedHandle); }
+		HpZeroCrossedHandle = Damageable->OnHpZeroCrossed().AddUObject(this, &UAnjiaoDungeonSubsystem::OnHpZeroCrossed);
+	}
+}
+
 FAnjiaoDeathOutcome UAnjiaoDungeonSubsystem::ResolveDeath(EAnjiaoDeathChoice Choice)
 {
 	checkf(Cfg.bReady, TEXT("[Anjiao] MOD-DUN: config not loaded (LoadDunConfig)."));
@@ -721,11 +731,15 @@ FAnjiaoDeathOutcome UAnjiaoDungeonSubsystem::ResolveDeath(EAnjiaoDeathChoice Cho
 	}
 	else // RETURN_MENU
 	{
-		// 回主菜单（存档点一致；世界切换归 C12/B15，本批只发沿 + 存档请求）。
+		// 回主菜单（存档点一致；C12 世界切换接缝：装配根注入 OpenLevel；未绑定则只发沿 + 存档请求）。
 		Out.bRevived = false;
 		if (Save != nullptr)
 		{
 			Save->RequestSave(EAnjiaoSaveTrigger::DUNGEON_LEAVE, Now());
+		}
+		if (ReturnMenuFn.IsSet())
+		{
+			ReturnMenuFn();
 		}
 	}
 

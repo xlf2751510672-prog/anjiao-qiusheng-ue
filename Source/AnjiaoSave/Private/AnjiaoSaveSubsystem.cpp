@@ -104,6 +104,19 @@ FString UAnjiaoSaveSubsystem::SettingsPath() const
 	return FPaths::Combine(SaveDirectory, TEXT("settings.cfg"));
 }
 
+bool UAnjiaoSaveSubsystem::PersistSettings(const FAnjiaoSettings& InSettings)
+{
+	// C12：RUN-SETTINGS 唯一 writer = MOD-UI（经 UAnjiaoSettingsService）；本宿主只代写独立文件。
+	// 独立小版本（SettingsVersion 由 MOD-UI 自管），不进迁移链（ADR-S-0003 D-5）；难度不在此（GWT-UI-07）。
+	Settings = InSettings;
+	if (!AnjiaoSaveFile::WriteSettingsAtomic(SettingsPath(), Settings))
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[Anjiao] PersistSettings: write failed (settings.cfg unchanged on disk)."));
+		return false;
+	}
+	return true;
+}
+
 // ============================================================ API-SAV-007 CanSaveNow（唯一闸门出口，D-7）
 
 FAnjiaoSaveGate UAnjiaoSaveSubsystem::CanSaveNow() const
@@ -447,7 +460,15 @@ EAnjiaoMigrateOutcome UAnjiaoSaveSubsystem::LoadSlot(int32 SlotId)
 		return EAnjiaoMigrateOutcome::FAILED;
 	}
 
-	// L6~L9：建 World（本批回填当前世界；世界切换归 C12/B15）→ 按行 ID 重建 → 回填各面 → 恢复发号器/随机流水。
+	// L6：世界切换（C12 接缝；装配根注入）。未绑定 ⇒ 当前世界即目标（首版单主世界，地牢流送同 World）。
+	// 切换失败 ⇒ 拒载（不回填到错误世界）；切换成功后各 writer 才有正确宿主可回填（ARC-OWNERSHIP D-7）。
+	if (WorldSwitchFn.IsSet() && !WorldSwitchFn(SlotId))
+	{
+		EmitFault(SlotId, EAnjiaoSaveFaultKind::INVARIANT_VIOLATION, FName(TEXT("SAVE-GATE-WORLD-SWITCH")));
+		return EAnjiaoMigrateOutcome::FAILED;
+	}
+
+	// L7~L9：按行 ID 重建 → 回填各面 → 恢复发号器/随机流水。
 	// 桥 RestoreSlot 内：各 writer 写自己那份（L8）+ 发号器/随机流水逐字恢复（L9，禁重算）+ 各模块重算派生量。
 	if (!Bridge->RestoreSlot(Slot))
 	{

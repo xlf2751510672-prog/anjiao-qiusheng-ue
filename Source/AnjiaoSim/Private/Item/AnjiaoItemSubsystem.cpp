@@ -733,6 +733,69 @@ FAnjiaoSwapQuote UAnjiaoItemSubsystem::Unequip(EAnjiaoSlot Slot)
 	return Quote;
 }
 
+FAnjiaoSwapQuote UAnjiaoItemSubsystem::UnequipQuoteOnly(EAnjiaoSlot Slot) const
+{
+	// 只读卸装报价（零写入）：出耗时/战斗准入位；空槽幂等（无件可卸 ⇒ 失败理由）。
+	const FAnjiaoItemCfgRow* SwapRow = RequireSwapRow(Slot);
+	FAnjiaoSwapQuote Quote;
+	Quote.Slot = Slot;
+	if (SwapRow != nullptr)
+	{
+		Quote.SecondsCost = SwapRow->Seconds;
+		Quote.bAllowedInCombat = SwapRow->Flag;
+	}
+	if (!Equipped.SlotMap.Contains(Slot))
+	{
+		Quote.FailReasonRowId = FName(TEXT("ITM-SWAP-FAIL-EMPTY-SLOT"));
+	}
+	return Quote;
+}
+
+// ============================================================ C12 换装意图消费（EVT-UI-005；先报价→起锁→锁内执行）
+
+FAnjiaoSwapQuote UAnjiaoItemSubsystem::HandleSwapIntent(const FAnjiaoUiSwapIntent& Intent)
+{
+	// ① 先报价（API-ITEM-020，只读零写入）：出耗时/战斗准入位/未满足前置/结构失败理由。
+	FAnjiaoSwapQuote Quote = Intent.bUnequip ? UnequipQuoteOnly(Intent.Slot) : QuoteSwap(Intent.Slot, Intent.InstanceId);
+	if (!Quote.FailReasonRowId.IsNone())
+	{
+		return Quote; // 结构性校验不过 ⇒ 零写表（GWT-UI-06）
+	}
+	// ② 战斗准入：bAllowedInCombat=false 且战斗态 ⇒ 拒绝零写表（护甲饰品非战斗才可换，API-INP-005）。
+	if (!Quote.bAllowedInCombat && SwapCombatReadoutFn.IsSet() && SwapCombatReadoutFn())
+	{
+		Quote.FailReasonRowId = FName(TEXT("ITM-SWAP-FAIL-IN-COMBAT"));
+		return Quote;
+	}
+	// ③ 起锁（API-INP-001，SWAP-LOCK-* 槽位→动作行映射）；起锁先于执行（ADR-S-0021 D-5）。
+	if (SwapBeginActionFn.IsSet() && SwapActionRowResolver.IsSet())
+	{
+		const FName SwapActionRow = SwapActionRowResolver(Intent.Slot);
+		if (!SwapActionRow.IsNone())
+		{
+			FAnjiaoActionIntent ActionIntent;
+			ActionIntent.ActionRowId = SwapActionRow;
+			ActionIntent.HeldItemInstanceId = Intent.InstanceId;
+			const FAnjiaoActionQuote ActionQuote = SwapBeginActionFn(ActionIntent);
+			if (!ActionQuote.bAllowed)
+			{
+				Quote.FailReasonRowId = ActionQuote.BlockReasonRowId;
+				return Quote; // 起锁失败 ⇒ 零写表
+			}
+		}
+	}
+	// ④ 锁内执行（API-ITEM-007/008）。
+	if (Intent.bUnequip)
+	{
+		Quote = Unequip(Intent.Slot);
+	}
+	else
+	{
+		Quote = Equip(Intent.Slot, Intent.InstanceId);
+	}
+	return Quote;
+}
+
 // ============================================================ 只读合计（009/010）
 
 FAnjiaoTrailReadout UAnjiaoItemSubsystem::GetTrailReadout() const

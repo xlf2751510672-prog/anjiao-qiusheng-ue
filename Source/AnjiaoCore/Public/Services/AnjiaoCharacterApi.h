@@ -82,6 +82,14 @@ public:
 	/** API-CHR-DAILY：日结算（SEQ-DAILY-TICK S4 唯一调用；AnchorSimSeconds 幂等；扣代谢+清当期理智日增用量）。 */
 	virtual void DailySettlement(int64 AnchorSimSeconds) = 0;
 
+	/**
+	 * SEQ-REST 休息入口（C12；50-SEQ/57 唯一权威步序，MOD-CHR 是发起方与 EVT-CHR-002 唯一发布点）。
+	 * 短休 S1~S6 / 长休 L1~L9：前置校验（战斗态/设施）→ API-WRL-008 快进 → 恢复 → 生命骰 →
+	 * 直调 API-CLS-011 + API-MGC-005 长休批量 → EVT-CHR-002 恰一次（增益/专注清空沿用 MGC 既有订阅）→ RequestSave。
+	 * 准入失败零副作用（不静默降级为短休，GWT-REST-05）；链内零 Flush（I-R7）。
+	 */
+	virtual FAnjiaoRestOutcome RequestRest(EAnjiaoRestKind RestKind, bool bSpendHitDie) = 0;
+
 	// ---- 事件订阅口（订阅方不得用查询做沿检测，ARC-TICK GWT-TICK-03 同类违例） ----
 	virtual FAnjiaoPressureBandChangedSignature& OnPressureBandChanged() = 0;
 	virtual FAnjiaoRestSettledSignature& OnRestSettled() = 0;

@@ -61,11 +61,31 @@ public:
 	const FAnjiaoSettings& GetSettings() const { return Settings; }
 
 	/**
+	 * C12 设置落盘口（RUN-SETTINGS 唯一 writer = MOD-UI；本宿主只代写独立文件，不解释设置语义）。
+	 * MOD-UI 的 UAnjiaoSettingsService 改完设置后经此口原子写 settings.cfg（独立小版本，不进迁移链）。
+	 * 写失败返回 false（原文件不动）；难度不在此（属进度面 header.Difficulty，GWT-UI-07）。
+	 */
+	bool PersistSettings(const FAnjiaoSettings& InSettings);
+
+	/**
+	 * C12 读档世界切换接缝（SEQ-LOAD L6；装配根 D-7 注入）。
+	 * LoadSlot 在回填前调用：返回 true=已切换到目标世界（或确认当前世界即目标），false=切换失败拒载。
+	 * 未绑定 ⇒ 视为当前世界即目标（首版单主世界，地牢流送同 World，ADR-S-0003 D-4）；主菜单/读档跨图归本接缝。
+	 */
+	void SetWorldSwitchFn(TFunction<bool(int32)> Fn) { WorldSwitchFn = MoveTemp(Fn); }
+
+	/**
 	 * 当前会话难度只读口（C11 MOD-DUN 死亡流程消费；读档时缓存 header.Difficulty，写档沿用）。
 	 * 难度真源在 RUN-SAVE-HEADER.Difficulty（创建链 B15 注入）；本宿主只缓存最近读/写槽的难度，零游戏状态。
 	 * 未读/写任何槽 ⇒ 默认硬核（与新自动槽默认一致，保守）。
 	 */
 	virtual EAnjiaoDifficulty GetCurrentDifficulty() const override { return CurrentDifficulty; }
+
+	/**
+	 * C12 创建链难度落 header（SEQ-CHAR-CREATE C8；难度属进度面，B7 D-8 / I-C5）。
+	 * 创建时选定难度 ⇒ 写会话难度缓存（写档时盖 header.Difficulty）；不进 RUN-SETTINGS（GWT-UI-07）。
+	 */
+	void SetSessionDifficulty(EAnjiaoDifficulty InDifficulty) { CurrentDifficulty = InDifficulty; }
 
 	/**
 	 * 最近自动档槽 ID 只读口（C11 MOD-DUN 简单模式 LOAD_RECENT 消费；API-SAV-004 读最近自动档）。
@@ -198,6 +218,9 @@ private:
 
 	/** 战斗态读数接缝（C8 注入；未绑定 ⇒ 保守拒绝）。 */
 	FAnjiaoCombatReadoutFn CombatReadout;
+
+	/** C12 读档世界切换接缝（SEQ-LOAD L6；未绑定 ⇒ 当前世界即目标，首版单主世界）。 */
+	TFunction<bool(int32)> WorldSwitchFn;
 
 	/** 事件订阅口（唯一发布点本宿主）。 */
 	FAnjiaoSlotWrittenSignature SlotWrittenSubscribers;

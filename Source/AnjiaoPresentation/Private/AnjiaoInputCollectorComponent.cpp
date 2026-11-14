@@ -2,6 +2,7 @@
 // 读键 → 译意图 → 调一次 API-INP-001（经 Core 接口）；零 RUN-* 写、零持锁、载荷零秒数。
 // 红线自检：本文件不出现 RUN-INP-ACTION-GATE 赋值（GWT-INP-08②）；不自建「是否可行动」布尔。
 #include "AnjiaoInputCollectorComponent.h"
+#include "AnjiaoUiService.h"
 #include "Services/AnjiaoInputApi.h"
 #include "EnhancedInputComponent.h"
 #include "EnhancedInputSubsystems.h"
@@ -80,12 +81,21 @@ void UAnjiaoInputCollectorComponent::ConfigureInput(UInputMappingContext* InCont
 
 void UAnjiaoInputCollectorComponent::OnAttackTriggered(const FInputActionValue& Value)
 {
+	// 译成意图（零秒数、零判定结论）：动作行 ID 由键位映射决定（⛔OPEN-0248 具体键值归内容批）。
+	// 本批默认近战攻击行（结构锚点）；目标寻址由调用方填（采集侧只发起，不判射程）。
+	// C12：经 EVT-UI-001 意图回模拟层（契约 41：采集侧译意图 → 发布 → MOD-INP 订阅转调 API-INP-001）。
+	if (UiService != nullptr)
+	{
+		FAnjiaoUiActionIntent UiIntent;
+		UiIntent.ActionRowId = FName(TEXT("ACT-EXEC-ATTACK-MELEE"));
+		UiService->PublishActionIntent(UiIntent);
+		return;
+	}
+	// 回退（UI 服务未注入，兼容 C8 测试）：直调门控一次。
 	if (InputApi == nullptr)
 	{
 		return; // 门控未注入 ⇒ 无副作用（不猜）
 	}
-	// 译成意图（零秒数、零判定结论）：动作行 ID 由键位映射决定（⛔OPEN-0248 具体键值归内容批）。
-	// 本批默认近战攻击行（结构锚点）；目标寻址由调用方填（采集侧只发起，不判射程）。
 	FAnjiaoActionIntent Intent;
 	Intent.ActionRowId = FName(TEXT("ACT-EXEC-ATTACK-MELEE"));
 	InputApi->BeginAction(Intent); // 调一次 API-INP-001（准入唯一在门控）

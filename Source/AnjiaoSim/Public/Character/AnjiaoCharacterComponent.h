@@ -42,6 +42,7 @@ public:
 	virtual void AddSanityContribution(const FAnjiaoSanityContribution& Contribution) override;
 	virtual int32 RevokeSanityContributions(FName SourceId) override;
 	virtual void DailySettlement(int64 AnchorSimSeconds) override;
+	virtual FAnjiaoRestOutcome RequestRest(EAnjiaoRestKind RestKind, bool bSpendHitDie) override;
 	virtual FAnjiaoPressureBandChangedSignature& OnPressureBandChanged() override { return BandChangedSubscribers; }
 	virtual FAnjiaoRestSettledSignature& OnRestSettled() override { return RestSettledSubscribers; }
 
@@ -99,6 +100,46 @@ public:
 	 * S4 计账仍唯一在本组件 DailySettlement（I-9）；本接缝只取参数，未绑定 = C4 行为（读 DT_PressureCfg 三行）。
 	 */
 	void SetMetabolismResolver(TFunction<FAnjiaoMetabolismParams()> Fn) { MetabolismResolver = MoveTemp(Fn); }
+
+	// ---- C12 SEQ-REST 休息链上游接缝（装配根 D-7 注入；未绑定即断言报号，本模块零自研快进/恢复/清零） ----
+
+	/** ⛔ API-WRL-008：快进（返回实际到达绝对秒；超上限截断）。休息链 S2/L2 唯一推进口。 */
+	void SetFastForwardFn(TFunction<int64(int64)> Fn) { FastForwardFn = MoveTemp(Fn); }
+	/** ⛔ API-INP-005：战斗态读数（bBlocksSave 一位）。休息链 S1/L1 前置校验，不自持战斗态。 */
+	void SetCombatReadoutFn(TFunction<bool()> Fn) { CombatReadoutFn = MoveTemp(Fn); }
+	/** ⛔ MOD-BLD：长休设施条件（帐篷/睡袋存在性）。L1 前置校验；未绑定 ⇒ 视为无设施（保守拒绝）。 */
+	void SetRestFacilityCheckFn(TFunction<bool()> Fn) { RestFacilityCheckFn = MoveTemp(Fn); }
+	/** ⛔ API-CHT-005：治疗侧投递（长休 HP 恢复量 → HP）。未绑定则只记账不投递（接缝）。 */
+	// 复用既有 SetHealSink（C5）；长休 HP/理智恢复经 HealSink + ApplySanityChange。
+	/** ⛔ API-CLS-011：能力次数清零（短休/长休按恢复节拍列）。休息链 S5/L6 直调。 */
+	void SetResetFeatureUsesFn(TFunction<void(EAnjiaoRestKind)> Fn) { ResetFeatureUsesFn = MoveTemp(Fn); }
+	/** ⛔ API-MGC-005 长休批量：全环位回满（绕阈值）。休息链 L7 直调（增益/专注清空沿用 MGC 订阅，不在此直调）。 */
+	void SetLongRestSlotRecoveryFn(TFunction<void()> Fn) { LongRestSlotRecoveryFn = MoveTemp(Fn); }
+	/** ⛔ API-SAV-001：存档请求（休息结算后投递；链内零 Flush）。 */
+	void SetRestSaveRequestFn(TFunction<void(EAnjiaoRestKind, int64)> Fn) { RestSaveRequestFn = MoveTemp(Fn); }
+	/** ⛔ API-CHT-005：MaxHp 读口（长休 HP 恢复量 = MaxHp×比例；现算不落盘）。未绑定 ⇒ 长休 HP 恢复零（接缝）。 */
+	void SetMaxHpReadoutFn(TFunction<int32()> Fn) { MaxHpReadoutFn = MoveTemp(Fn); }
+	/** ⛔ API-WRL-006/007：长休目标时刻（次日拂晓边界，经日历相位行换算，不写死点数）。L2 快进目标。 */
+	void SetLongRestTargetFn(TFunction<int64(int64)> Fn) { LongRestTargetFn = MoveTemp(Fn); }
+	/**
+	 * ⛔ 长休睡眠期代谢减半窗口（L3）：休息链在快进前置 [Start,End] 窗口（含醒来拂晓锚点），DailySettlement 在窗口内
+	 * 按 LongRestMultPermille 计账（与逐帧等价，定点累加）。窗口外按正常代谢。非持久化（读档后无活跃长休）。
+	 */
+	void SetLongRestMetabolismWindow(int64 StartSimSeconds, int64 EndSimSeconds, int32 MultPermille);
+	void ClearLongRestMetabolismWindow();
+
+	/**
+	 * C12 体力恢复写入口（SEQ-REST S3 短休半量体力 / L4 长休全恢复；MOD-CHR 唯一 writer）。
+	 * Delta>0 恢复（钳 [0,上限]）；与 SpendVigor 扣减对称。周期恢复仍由 JOB-PRESSURE-TICK 驱动，本口只供休息链。
+	 */
+	int32 ApplyVigorRegen(int32 Delta, FName CauseId);
+
+	/**
+	 * C12 成长加点消费（EVT-UI-008 → API-CHR-003；↑ 需/12-character 3.1.2b，MOD-CHR 唯一 writer）。
+	 * 校验可分配余额 ≥ 增量（NewScore−当前基础值）且 NewScore 合法 ⇒ 写基础值 + 消费 DistributablePoints。
+	 * 余额不足/越界/增量≤0 ⇒ 拒绝 + 零写入（GWT-CREATE-03 同口径，不静默钳值）。返回 true=已分配。
+	 */
+	bool ConsumeDistributablePoint(EAnjiaoAbility Attr, int32 NewScore);
 	/**
 	 * ⛔ C9 API-FOOD-015/010：体力恢复修正贡献项注入（千分比；缺粮档/撑胀）。
 	 * 取整口径仍归本组件（OPEN-0223）；SourceId 撤销幂等。ExpireSimSeconds<0 = 常驻直到撤销。
@@ -116,6 +157,8 @@ public:
 	void RevokeMaxHpModifier(FName SourceId);
 	/** HP 上限调整净量（派生读数；供装配根 MaxHp 解析器消费）。 */
 	int32 GetMaxHpModifierTotal() const;
+	/** HP 上限调整净量（按当前时刻清理到期项后求和；MaxHp 解析器消费，失温态 −20 兑现）。 */
+	int32 GetMaxHpModifierTotalAt(int64 NowSimSeconds) const;
 
 #if WITH_DEV_AUTOMATION_TESTS
 	/**
@@ -184,6 +227,21 @@ private:
 	TFunction<FAnjiaoArmorClassInputs()> EquipAcProvider;
 	/** ⛔ C9 日代谢四参数 resolver（MOD-FOOD 数值 owner；未绑定 = C4 行为读 DT_PressureCfg）。 */
 	TFunction<FAnjiaoMetabolismParams()> MetabolismResolver;
+
+	/** C12 SEQ-REST 上游接缝（⛔ 未绑定即断言报号）。 */
+	TFunction<int64(int64)> FastForwardFn;
+	TFunction<bool()> CombatReadoutFn;
+	TFunction<bool()> RestFacilityCheckFn;
+	TFunction<void(EAnjiaoRestKind)> ResetFeatureUsesFn;
+	TFunction<void()> LongRestSlotRecoveryFn;
+	TFunction<void(EAnjiaoRestKind, int64)> RestSaveRequestFn;
+	TFunction<int32()> MaxHpReadoutFn;
+	TFunction<int64(int64)> LongRestTargetFn;
+
+	/** C12 长休睡眠期代谢减半窗口（非持久化；MultPermille=1000 即无修正）。 */
+	int64 LongRestWindowStart = -1;
+	int64 LongRestWindowEnd = -1;
+	int32 LongRestMultPermille = 1000;
 
 	/**
 	 * C9 体力恢复修正贡献项（千分比；缺粮档/撑胀注入）。非持久化（读档后由 MOD-FOOD 经档沿重注入）。

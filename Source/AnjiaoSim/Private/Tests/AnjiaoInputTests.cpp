@@ -101,6 +101,7 @@ namespace
 		virtual void AddSanityContribution(const FAnjiaoSanityContribution&) override {}
 		virtual int32 RevokeSanityContributions(FName) override { return 0; }
 		virtual void DailySettlement(int64) override {}
+		virtual FAnjiaoRestOutcome RequestRest(EAnjiaoRestKind, bool) override { return FAnjiaoRestOutcome(); }
 		virtual FAnjiaoPressureBandChangedSignature& OnPressureBandChanged() override { static FAnjiaoPressureBandChangedSignature S; return S; }
 		virtual FAnjiaoRestSettledSignature& OnRestSettled() override { static FAnjiaoRestSettledSignature S; return S; }
 	};

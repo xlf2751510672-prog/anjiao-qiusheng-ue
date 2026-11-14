@@ -293,6 +293,7 @@ bool UAnjiaoSaveWorldBridge::ValidateRestored(const FAnjiaoSaveSlot& InSlot) con
 		{
 			if (Cbt->FindDamageable(V.RowId, V.InstanceId) == nullptr)
 			{
+				UE_LOG(LogTemp, Warning, TEXT("[Anjiao] L10 diag: vitals entity %s#%lld not registered."), *V.RowId.ToString(), V.InstanceId);
 				return false;
 			}
 		}
@@ -304,6 +305,7 @@ bool UAnjiaoSaveWorldBridge::ValidateRestored(const FAnjiaoSaveSlot& InSlot) con
 	{
 		if (Entry.DeadlineSimSeconds < 0)
 		{
+			UE_LOG(LogTemp, Warning, TEXT("[Anjiao] L10 diag: expiry deadline negative (%lld)."), Entry.DeadlineSimSeconds);
 			return false; // 绝对截止时刻不得为负（哨兵 −1 仅用于面内字段，队列项是真实到期时刻）
 		}
 	}
@@ -316,6 +318,7 @@ bool UAnjiaoSaveWorldBridge::ValidateRestored(const FAnjiaoSaveSlot& InSlot) con
 	}
 	if (InSlot.ItemInstances.NextInstanceId <= MaxInstance)
 	{
+		UE_LOG(LogTemp, Warning, TEXT("[Anjiao] L10 diag: item issuer next=%lld max=%lld."), InSlot.ItemInstances.NextInstanceId, MaxInstance);
 		return false; // 发号器未领先最大实例号 ⇒ 读档后会撞号
 	}
 
@@ -323,12 +326,15 @@ bool UAnjiaoSaveWorldBridge::ValidateRestored(const FAnjiaoSaveSlot& InSlot) con
 	// 冷却截止与锚点是绝对秒（≥ −1 哨兵）；战斗态不落状态位（派生）。
 	if (!InSlot.InpActionGate.ActiveActionRowId.IsNone() || InSlot.InpActionGate.ExecEndSimSeconds != -1)
 	{
+		UE_LOG(LogTemp, Warning, TEXT("[Anjiao] L10 diag: inp gate active=%s execEnd=%lld."),
+			*InSlot.InpActionGate.ActiveActionRowId.ToString(), InSlot.InpActionGate.ExecEndSimSeconds);
 		return false; // 存档时必为非战斗态 ⇒ 无进行中执行窗口
 	}
 	for (const TPair<FName, int64>& P : InSlot.InpActionGate.CooldownEndByAction)
 	{
 		if (P.Value < -1)
 		{
+			UE_LOG(LogTemp, Warning, TEXT("[Anjiao] L10 diag: cooldown %s end=%lld."), *P.Key.ToString(), P.Value);
 			return false; // 冷却截止绝对秒不得越界（−1 = 无限制哨兵）
 		}
 	}
@@ -340,11 +346,13 @@ bool UAnjiaoSaveWorldBridge::ValidateRestored(const FAnjiaoSaveSlot& InSlot) con
 		MaxFacilityInstance = FMath::Max(MaxFacilityInstance, Entry.FacilityInstanceId);
 		if (Entry.BuildDeadlineSimSeconds < -1)
 		{
+			UE_LOG(LogTemp, Warning, TEXT("[Anjiao] L10 diag: facility build deadline=%lld."), Entry.BuildDeadlineSimSeconds);
 			return false; // 在建截止绝对秒不得越界（−1 = 不在建哨兵）
 		}
 	}
 	if (InSlot.FacilityInstances.NextFacilityInstanceId <= MaxFacilityInstance)
 	{
+		UE_LOG(LogTemp, Warning, TEXT("[Anjiao] L10 diag: facility issuer next=%lld max=%lld."), InSlot.FacilityInstances.NextFacilityInstanceId, MaxFacilityInstance);
 		return false; // 发号器未领先最大实例号 ⇒ 读档后会撞号
 	}
 
@@ -353,6 +361,8 @@ bool UAnjiaoSaveWorldBridge::ValidateRestored(const FAnjiaoSaveSlot& InSlot) con
 	{
 		if (Pair.Value.ConsecutiveCount < 0 || Pair.Value.LastIngestSimSeconds < 0)
 		{
+			UE_LOG(LogTemp, Warning, TEXT("[Anjiao] L10 diag: monotony %s count=%d last=%lld."),
+				*Pair.Key.ToString(), Pair.Value.ConsecutiveCount, Pair.Value.LastIngestSimSeconds);
 			return false;
 		}
 	}
@@ -365,6 +375,8 @@ bool UAnjiaoSaveWorldBridge::ValidateRestored(const FAnjiaoSaveSlot& InSlot) con
 			const FAnjiaoSpeciesPopulation& Sp = SpeciesPair.Value;
 			if (Sp.CurrentCount < 0 || Sp.RespawnDeadlineSimSeconds < -1 || Sp.DepletionEndSimSeconds < -1)
 			{
+				UE_LOG(LogTemp, Warning, TEXT("[Anjiao] L10 diag: species %s count=%d respawn=%lld depletion=%lld."),
+					*SpeciesPair.Key.ToString(), Sp.CurrentCount, Sp.RespawnDeadlineSimSeconds, Sp.DepletionEndSimSeconds);
 				return false;
 			}
 		}
@@ -375,6 +387,7 @@ bool UAnjiaoSaveWorldBridge::ValidateRestored(const FAnjiaoSaveSlot& InSlot) con
 	{
 		if (SpentPair.Key < 1 || SpentPair.Key > 6 || SpentPair.Value < 0)
 		{
+			UE_LOG(LogTemp, Warning, TEXT("[Anjiao] L10 diag: spell slot circle=%d spent=%d."), SpentPair.Key, SpentPair.Value);
 			return false;
 		}
 	}
@@ -382,6 +395,7 @@ bool UAnjiaoSaveWorldBridge::ValidateRestored(const FAnjiaoSaveSlot& InSlot) con
 	{
 		if (BuffPair.Value.ExpireSimSeconds < -1)
 		{
+			UE_LOG(LogTemp, Warning, TEXT("[Anjiao] L10 diag: buff slot expire=%lld."), BuffPair.Value.ExpireSimSeconds);
 			return false;
 		}
 	}
@@ -389,6 +403,7 @@ bool UAnjiaoSaveWorldBridge::ValidateRestored(const FAnjiaoSaveSlot& InSlot) con
 	{
 		if (Entry.ExpireSimSeconds < -1)
 		{
+			UE_LOG(LogTemp, Warning, TEXT("[Anjiao] L10 diag: spell buff expire=%lld."), Entry.ExpireSimSeconds);
 			return false;
 		}
 	}
@@ -397,24 +412,31 @@ bool UAnjiaoSaveWorldBridge::ValidateRestored(const FAnjiaoSaveSlot& InSlot) con
 	// 死亡递增计数非负（派生量零入档，GWT-DUN-01）。
 	if (InSlot.DunInstance.CurrentLayer < 0 || InSlot.DunInstance.CurrentLayer > 3)
 	{
+		UE_LOG(LogTemp, Warning, TEXT("[Anjiao] L10 diag: dungeon layer=%d."), InSlot.DunInstance.CurrentLayer);
 		return false;
 	}
 	if (InSlot.DunInstance.ExpeditionStartSimSeconds < -1 || InSlot.DunInsurance.DeathSurchargeDeadlineSimSeconds < -1)
 	{
+		UE_LOG(LogTemp, Warning, TEXT("[Anjiao] L10 diag: dun start=%lld surcharge=%lld."),
+			InSlot.DunInstance.ExpeditionStartSimSeconds, InSlot.DunInsurance.DeathSurchargeDeadlineSimSeconds);
 		return false;
 	}
 	if (InSlot.DunInsurance.InsuredCount < 0 || InSlot.DunInsurance.InsuredCount > 2 ||
 		InSlot.DunInsurance.InsuredCount != InSlot.DunInsurance.InsuredEquipment.Num())
 	{
+		UE_LOG(LogTemp, Warning, TEXT("[Anjiao] L10 diag: insured count=%d list=%d."),
+			InSlot.DunInsurance.InsuredCount, InSlot.DunInsurance.InsuredEquipment.Num());
 		return false; // 参保件数冗余校验（≠ 即断言，72 §2.2）。
 	}
 	if (InSlot.DunInsurance.SimpleDeathCount < 0)
 	{
+		UE_LOG(LogTemp, Warning, TEXT("[Anjiao] L10 diag: simple death count=%d."), InSlot.DunInsurance.SimpleDeathCount);
 		return false;
 	}
 	// C11 #20 SEC-UNIQUE 域校验：鲸尸次数非负（首通键集/唯一清单只增不减，无负值语义）。
 	if (InSlot.UniqueMarks.WhaleEventCount < 0)
 	{
+		UE_LOG(LogTemp, Warning, TEXT("[Anjiao] L10 diag: whale count=%d."), InSlot.UniqueMarks.WhaleEventCount);
 		return false;
 	}
 	return true;

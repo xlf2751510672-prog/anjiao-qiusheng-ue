@@ -306,3 +306,31 @@ struct FAnjiaoHitDieOutcome
 	UPROPERTY(BlueprintReadOnly, Category = "Anjiao|Character")
 	int32 HpRestored = 0;
 };
+
+/**
+ * TYP-REST-OUTCOME（C12，SEQ-REST 休息入口回报；派生临时载荷，一律不落盘）。
+ * 只带「休息是否做成 + 实际到达时刻 + 生命骰结果」事实；恢复量/时长一律 ↑ 需求层与配置行，本结构不承载规则。
+ * bSettled=false 时其余字段为零值（准入失败零副作用，GWT-REST-05）；BlockReasonRowId 出拒绝理由行 ID。
+ */
+USTRUCT(BlueprintType)
+struct FAnjiaoRestOutcome
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Anjiao|Character")
+	bool bSettled = false;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Anjiao|Character")
+	EAnjiaoRestKind RestKind = EAnjiaoRestKind::SHORT;
+
+	/** API-WRL-008 返回的实际到达绝对秒（超上限截断时 < 目标，UI 提示「还需继续休息」）。 */
+	UPROPERTY(BlueprintReadOnly, Category = "Anjiao|Character")
+	int64 ArrivedSimSeconds = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Anjiao|Character")
+	FName BlockReasonRowId;
+
+	/** 短休生命骰消耗结果（bSpendHitDie=false 时 bSpent=false）；长休恒 bSpent=false（长休走 ResetHitDice）。 */
+	UPROPERTY(BlueprintReadOnly, Category = "Anjiao|Character")
+	FAnjiaoHitDieOutcome HitDie;
+};

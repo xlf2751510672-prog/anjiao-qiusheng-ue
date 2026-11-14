@@ -20,6 +20,11 @@ void UAnjiaoCharacterComponent::InitializeWithConfig(const FAnjiaoPressureCfgVie
 {
 	Cfg = InCfg;
 	SeedPeriodDueIfEmpty();
+	// 新建角色幂等锚点 = 创建时刻的最近过去日锚点（同时钟 RestoreFromSave S0 口径）：
+	// 创建前的日账不补扣（代谢自创建后的首个日锚点起算）。读档路径随后经 RestoreFromSave 同式覆盖。
+	const int64 Now = CurrentSimSeconds();
+	const int64 TodayAnchor = AnjiaoTimeRules::SimSecondsAt(AnjiaoTimeRules::DayIndexOf(Now), 6, 0);
+	LastSettledAnchorSimSeconds = (TodayAnchor > Now) ? TodayAnchor - AnjiaoTimeRules::DayLengthSimSeconds : TodayAnchor;
 }
 
 void UAnjiaoCharacterComponent::SeedPeriodDueIfEmpty()
@@ -47,7 +52,13 @@ void UAnjiaoCharacterComponent::RestoreFromSave(const FAnjiaoCharacterAttributes
 	Pressures = InPressures;
 	// 派生量零回填（档/效果位/上限/调整值/理智净值读档后现算，ADR-S-0009 D-2/D-7）。
 	// 周期 next-due 已随 Pressures 逐字恢复 ⇒ 不重播种（SeedPeriodDueIfEmpty 见非空即跳过，INV-07）。
-	LastSettledAnchorSimSeconds = -1; // DAILY 幂等锚点重置（读档后重叠日账由时钟 S0 短路，本组件不重扣代谢）
+	// DAILY 幂等锚点 = 读档时刻的最近过去日锚点（同时钟 RestoreFromSave S0 口径：下一锚点 − 一日之长）：
+	// 存档内已结算的日账不重扣，读档后的首个日锚点正常结算（读档不结算 I-8，此处只播种不扣值）。
+	{
+		const int64 Now = CurrentSimSeconds();
+		const int64 TodayAnchor = AnjiaoTimeRules::SimSecondsAt(AnjiaoTimeRules::DayIndexOf(Now), 6, 0);
+		LastSettledAnchorSimSeconds = (TodayAnchor > Now) ? TodayAnchor - AnjiaoTimeRules::DayLengthSimSeconds : TodayAnchor;
+	}
 	bInBandTransaction = false;
 	TransactionFirstBands.Reset();
 	// 读档不结算（I-8）：不 AdvancePressuresTo、不扣代谢。派生量首次查询即正确（同 C6 读档后 bEncBandInitialized 重置手法）。
@@ -59,7 +70,13 @@ void UAnjiaoCharacterComponent::InitializeForTest(FAnjiaoPressureCfgView&& InCfg
 	Cfg = MoveTemp(InCfg);
 	Attributes = MoveTemp(InAttr);
 	Pressures = MoveTemp(InPressures);
-	LastSettledAnchorSimSeconds = -1;
+	// 新建角色幂等锚点 = 创建时刻的最近过去日锚点（同时钟 RestoreFromSave S0 口径：下一锚点 − 一日之长）：
+	// 创建前的日账不补扣（代谢自创建后的首个日锚点起算）；读档路径由 RestoreFromSave 同式播种。
+	{
+		const int64 Now = CurrentSimSeconds();
+		const int64 TodayAnchor = AnjiaoTimeRules::SimSecondsAt(AnjiaoTimeRules::DayIndexOf(Now), 6, 0);
+		LastSettledAnchorSimSeconds = (TodayAnchor > Now) ? TodayAnchor - AnjiaoTimeRules::DayLengthSimSeconds : TodayAnchor;
+	}
 	bInBandTransaction = false;
 	TransactionFirstBands.Reset();
 	SeedPeriodDueIfEmpty();
@@ -494,7 +511,7 @@ void UAnjiaoCharacterComponent::DailySettlement(int64 AnchorSimSeconds)
 	// 扣当日代谢（↑ INT-HUNGER-RATE：40 + CON×2，单日封顶 80）。
 	// C9：数值 owner 归 MOD-FOOD（API-FOOD-016 四参数）；resolver 已绑定 → 用其基础量/封顶，
 	//     体质调整值增量仍由本组件计账（I-9：计账唯一在此，MOD-FOOD 只出参数不算总量）。
-	//     未绑定 = C4 行为（读 DT_PressureCfg 三行）。长休倍率归 SEQ-REST，本步按正常代谢。
+	//     未绑定 = C4 行为（读 DT_PressureCfg 三行）。长休倍率由 SEQ-REST 置窗口（C12），本步在窗口内按倍率计账。
 	int32 MetaBase = CfgScalar(CapHungerMetaBase);
 	int32 DailyCap = CfgScalar(CapHungerDaily);
 	if (MetabolismResolver.IsSet())
@@ -504,7 +521,15 @@ void UAnjiaoCharacterComponent::DailySettlement(int64 AnchorSimSeconds)
 		DailyCap = Params.DailyCap;
 	}
 	const int32 MetaPerMod = CfgScalar(MultHungerMetaPerMod);
-	const int32 Metabolism = FMath::Min(MetaBase + AbilityModOf(EAnjiaoAbility::CON) * MetaPerMod, DailyCap);
+	int32 Metabolism = FMath::Min(MetaBase + AbilityModOf(EAnjiaoAbility::CON) * MetaPerMod, DailyCap);
+	// C12 L3 睡眠期代谢减半：锚点落在长休窗口 [Start,End] 内 ⇒ 按 LongRestMultPermille 计账（定点 floor）。
+	// 醒来锚点（End=拂晓）属睡眠期消耗（GWT-REST-04：醒来饥饿 = 睡前 − 该时段正常消耗×系数），故含 End。
+	// 与逐帧等价（同一日锚点同一倍率，GWT-REST-03/04）；窗口外按正常代谢。倍率行值 ⛔OPEN-0008（夹具 [测试值]）。
+	if (LongRestWindowStart >= 0 && AnchorSimSeconds >= LongRestWindowStart && AnchorSimSeconds <= LongRestWindowEnd
+		&& LongRestMultPermille != 1000)
+	{
+		Metabolism = static_cast<int32>(static_cast<int64>(Metabolism) * LongRestMultPermille / 1000);
+	}
 	ApplyHungerDelta(-Metabolism, FName(TEXT("API-CHR-DAILY")));
 
 	// 理智日增封顶当期已用量清零（↑ INV-05），记所属日序。
@@ -764,4 +789,228 @@ int32 UAnjiaoCharacterComponent::GetMaxHpModifierTotal() const
 		Total += M.Delta;
 	}
 	return Total;
+}
+
+int32 UAnjiaoCharacterComponent::GetMaxHpModifierTotalAt(int64 NowSimSeconds) const
+{
+	// 按当前时刻清理到期项后求和（常驻项 Expire<0 不清；MaxHp 解析器消费）。
+	int32 Total = 0;
+	for (const FMaxHpModifier& M : MaxHpModifiers)
+	{
+		if (M.ExpireSimSeconds >= 0 && NowSimSeconds >= M.ExpireSimSeconds)
+		{
+			continue;
+		}
+		Total += M.Delta;
+	}
+	return Total;
+}
+
+// ============================================================ C12 体力恢复写入口（SEQ-REST S3/L4）
+
+int32 UAnjiaoCharacterComponent::ApplyVigorRegen(int32 Delta, FName CauseId)
+{
+	checkf(Delta > 0, TEXT("ApplyVigorRegen: Delta 须 >0（got %d；扣减走 SpendVigor）"), Delta);
+	checkf(!CauseId.IsNone(), TEXT("ApplyVigorRegen: CauseId 必填"));
+	const EAnjiaoPressureBand Prev = BandOf(EAnjiaoPressureId::VIGOR, Pressures.CurrentValues[EAnjiaoPressureId::VIGOR]);
+	const int32 Cap = PressureCapOf(EAnjiaoPressureId::VIGOR);
+	int32 Cur = Pressures.CurrentValues[EAnjiaoPressureId::VIGOR] + Delta;
+	Cur = FMath::Clamp(Cur, 0, Cap); // 值域钳制（与 SpendVigor 对称）
+	Pressures.CurrentValues.Add(EAnjiaoPressureId::VIGOR, Cur);
+	MaybeEmitBandChange(EAnjiaoPressureId::VIGOR, Prev);
+	return Cur;
+}
+
+// ============================================================ C12 长休睡眠期代谢减半窗口（SEQ-REST L3）
+
+void UAnjiaoCharacterComponent::SetLongRestMetabolismWindow(int64 StartSimSeconds, int64 EndSimSeconds, int32 MultPermille)
+{
+	LongRestWindowStart = StartSimSeconds;
+	LongRestWindowEnd = EndSimSeconds;
+	LongRestMultPermille = MultPermille;
+}
+
+void UAnjiaoCharacterComponent::ClearLongRestMetabolismWindow()
+{
+	LongRestWindowStart = -1;
+	LongRestWindowEnd = -1;
+	LongRestMultPermille = 1000;
+}
+
+// ============================================================ C12 SEQ-REST 休息入口（50-SEQ/57 唯一权威步序）
+
+FAnjiaoRestOutcome UAnjiaoCharacterComponent::RequestRest(EAnjiaoRestKind RestKind, bool bSpendHitDie)
+{
+	FAnjiaoRestOutcome Out;
+	Out.RestKind = RestKind;
+
+	// ---- S1/L1 前置校验（战斗态/设施；准入失败零副作用，不静默降级，GWT-REST-05） ----
+	checkf(CombatReadoutFn.IsSet(), TEXT("SEQ-REST: 战斗态读数接缝未绑定（API-INP-005，装配根 D-7）"));
+	if (CombatReadoutFn.IsSet() && CombatReadoutFn())
+	{
+		Out.BlockReasonRowId = FName(TEXT("REST-BLOCK-COMBAT"));
+		return Out; // 战斗态 ⇒ 拒绝（不快进、不恢复、不发沿）
+	}
+	if (RestKind == EAnjiaoRestKind::LONG)
+	{
+		// 长休设施条件（帐篷/睡袋，↑ 需/13-combat 2.3.8 / ADR-0030 D-2）；未绑定接缝 ⇒ 保守视为无设施。
+		const bool bHasFacility = RestFacilityCheckFn.IsSet() && RestFacilityCheckFn();
+		if (!bHasFacility)
+		{
+			Out.BlockReasonRowId = FName(TEXT("REST-BLOCK-NO-FACILITY"));
+			return Out; // 无设施 ⇒ 拒绝（不降级为短休）
+		}
+	}
+
+	// ---- S2/L2 快进（API-WRL-008；恢复依赖实际到达时刻，先快进后恢复） ----
+	checkf(FastForwardFn.IsSet(), TEXT("SEQ-REST: 快进接缝未绑定（API-WRL-008，装配根 D-7）"));
+	const int64 Start = CurrentSimSeconds();
+	int64 Target = Start;
+	if (RestKind == EAnjiaoRestKind::SHORT)
+	{
+		Target = Start + CfgScalar(AnjiaoPressureCfgIds::RestShortDuration);
+	}
+	else
+	{
+		checkf(LongRestTargetFn.IsSet(), TEXT("SEQ-REST: 长休目标时刻接缝未绑定（API-WRL-006/007，装配根 D-7）"));
+		Target = LongRestTargetFn.IsSet() ? LongRestTargetFn(Start) : Start;
+	}
+
+	// L3 睡眠期代谢减半：快进前置窗口，使补算内的日锚点按倍率计账（与逐帧等价，GWT-REST-03/04）。
+	if (RestKind == EAnjiaoRestKind::LONG)
+	{
+		int32 MultPermille = 1000;
+		if (MetabolismResolver.IsSet())
+		{
+			MultPermille = MetabolismResolver().LongRestMultPermille;
+		}
+		else
+		{
+			const FAnjiaoPressureCfgRow* MultRow = Cfg.FindRow(AnjiaoPressureCfgIds::MultLongRestMetabolism);
+			if (MultRow != nullptr && MultRow->Denum > 0)
+			{
+				MultPermille = MultRow->Numer * 1000 / MultRow->Denum;
+			}
+		}
+		SetLongRestMetabolismWindow(Start, Target, MultPermille);
+	}
+
+	const int64 Arrived = FastForwardFn.IsSet() ? FastForwardFn(Target) : Start;
+	Out.ArrivedSimSeconds = Arrived;
+
+	// ---- S3/L4 恢复（体力/HP/理智；量与比例 ↑ 配置行，本链零自算） ----
+	if (RestKind == EAnjiaoRestKind::SHORT)
+	{
+		// S3 半量体力恢复（比例读 MULT 行）。
+		const FAnjiaoPressureCfgRow* RatioRow = Cfg.FindRow(AnjiaoPressureCfgIds::RestShortVigorRatio);
+		checkf(RatioRow != nullptr && RatioRow->Denum > 0,
+			TEXT("SEQ-REST OPEN-0008: 缺短休体力恢复比例行 PRS-MULT-REST-SHORT-VIGOR（禁猜值）"));
+		if (RatioRow != nullptr && RatioRow->Denum > 0)
+		{
+			const int32 Cap = PressureCapOf(EAnjiaoPressureId::VIGOR);
+			const int32 Regen = static_cast<int32>(static_cast<int64>(Cap) * RatioRow->Numer / RatioRow->Denum);
+			if (Regen > 0)
+			{
+				ApplyVigorRegen(Regen, FName(TEXT("REST-SHORT-VIGOR")));
+			}
+		}
+		// S4 可选生命骰回 HP（每次一颗，玩家决定；剩余不足拒绝零副作用，API-CHR-016）。
+		if (bSpendHitDie)
+		{
+			Out.HitDie = SpendHitDie();
+		}
+	}
+	else
+	{
+		// L4 HP 恢复（MaxHp×比例，治疗侧 API-CHT-005，INV-02）+ 理智恢复（受日增封顶 INV-05）+ 体力全恢复。
+		if (MaxHpReadoutFn.IsSet() && HealSink.IsSet())
+		{
+			const FAnjiaoPressureCfgRow* HpRatioRow = Cfg.FindRow(AnjiaoPressureCfgIds::RestLongHpRatio);
+			checkf(HpRatioRow != nullptr && HpRatioRow->Denum > 0,
+				TEXT("SEQ-REST OPEN-0008: 缺长休 HP 恢复比例行 PRS-MULT-REST-LONG-HP（禁猜值）"));
+			if (HpRatioRow != nullptr && HpRatioRow->Denum > 0)
+			{
+				const int32 MaxHp = MaxHpReadoutFn();
+				const int32 HpRegen = static_cast<int32>(static_cast<int64>(MaxHp) * HpRatioRow->Numer / HpRatioRow->Denum);
+				if (HpRegen > 0)
+				{
+					HealSink(HpRegen);
+				}
+			}
+		}
+		const int32 SanityAmount = CfgScalar(AnjiaoPressureCfgIds::RestLongSanityAmount);
+		if (SanityAmount > 0)
+		{
+			ApplySanityChange(SanityAmount); // 受日增封顶（INV-05），钳在域内
+		}
+		const int32 VigorCap = PressureCapOf(EAnjiaoPressureId::VIGOR);
+		const int32 VigorCur = Pressures.CurrentValues[EAnjiaoPressureId::VIGOR];
+		if (VigorCap > VigorCur)
+		{
+			ApplyVigorRegen(VigorCap - VigorCur, FName(TEXT("REST-LONG-VIGOR")));
+		}
+		// L5 生命骰全回满（HitDiceSpent=0，幂等）。
+		ResetHitDice();
+	}
+
+	// ---- S5/L6 能力次数清零（API-CLS-011 直调；幂等） ----
+	checkf(ResetFeatureUsesFn.IsSet(), TEXT("SEQ-REST: 能力次数清零接缝未绑定（API-CLS-011，装配根 D-7）"));
+	if (ResetFeatureUsesFn.IsSet())
+	{
+		ResetFeatureUsesFn(RestKind);
+	}
+
+	// ---- L7 长休批量环位回满（API-MGC-005 直调，绕阈值；增益/专注清空沿用 MGC 对 EVT-CHR-002 的订阅，不在此直调） ----
+	if (RestKind == EAnjiaoRestKind::LONG)
+	{
+		checkf(LongRestSlotRecoveryFn.IsSet(), TEXT("SEQ-REST: 长休批量环位接缝未绑定（API-MGC-005，装配根 D-7）"));
+		if (LongRestSlotRecoveryFn.IsSet())
+		{
+			LongRestSlotRecoveryFn();
+		}
+	}
+
+	// ---- S6/L8 发 EVT-CHR-002 恰一次（增益/专注清空的唯一触发；MGC 既有订阅消费） ----
+	FAnjiaoRestSettledEvent RestEvent;
+	RestEvent.RestKind = RestKind;
+	RestEvent.ArrivedSimSeconds = Arrived;
+	RestSettledSubscribers.Broadcast(RestEvent);
+
+	// ---- S6/L9 存档请求（链内零 Flush，写盘在链尾帧边界） ----
+	if (RestSaveRequestFn.IsSet())
+	{
+		RestSaveRequestFn(RestKind, Arrived);
+	}
+
+	// 长休代谢窗口在结算后清除（读档后无活跃长休；下一轮休息重新置窗口）。
+	if (RestKind == EAnjiaoRestKind::LONG)
+	{
+		ClearLongRestMetabolismWindow();
+	}
+
+	Out.bSettled = true;
+	return Out;
+}
+
+// ============================================================ C12 成长加点消费（EVT-UI-008 → API-CHR-003）
+
+bool UAnjiaoCharacterComponent::ConsumeDistributablePoint(EAnjiaoAbility Attr, int32 NewScore)
+{
+	// 当前基础值（未初始化即数据错误）；增量 = 新值 − 当前值（须 >0，加点只升不降）。
+	const int32* CurBase = Attributes.BaseScores.Find(Attr);
+	checkf(CurBase != nullptr, TEXT("ConsumeDistributablePoint: 属性 %d 未初始化"), static_cast<int32>(Attr));
+	if (CurBase == nullptr) { return false; } // 捕获态守卫
+	const int32 Delta = NewScore - *CurBase;
+	if (Delta <= 0)
+	{
+		return false; // 增量≤0 ⇒ 拒绝（加点只升；降值不是成长分配）
+	}
+	if (Attributes.DistributablePoints < Delta)
+	{
+		return false; // 余额不足 ⇒ 拒绝 + 零写入（不静默钳值，GWT-CREATE-03 同口径）
+	}
+	// 写基础值（API-CHR-003 唯一写入口）+ 消费余额（同一原子写，writer MOD-CHR）。
+	SetBaseAbilityScore(Attr, NewScore, FName(TEXT("CLS-ALLOCATE")));
+	Attributes.DistributablePoints -= Delta;
+	return true;
 }

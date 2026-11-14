@@ -63,6 +63,9 @@ public:
 	/** RUN-INP-ACTION-GATE 只读面（C7 存档汇总 / 判据用）。 */
 	const FAnjiaoInpActionGate& GetGate() const { return Gate; }
 
+	/** C12 配置视图只读口（换装意图 SWAP-LOCK-* 槽位→动作行映射用）。 */
+	const FAnjiaoActionCfgView& GetConfigView() const { return Cfg; }
+
 	/**
 	 * C7 读档恢复口（SEQ-LOAD L8 的 MOD-INP 份）：门控面整体回填。
 	 * 读档后无进行中动作（ExecEndSimSeconds 存档时必为哨兵，SM-ACTION-LOCK 从 IDLE 起）；

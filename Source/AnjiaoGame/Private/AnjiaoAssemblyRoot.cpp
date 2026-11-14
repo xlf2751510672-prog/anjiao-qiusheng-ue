@@ -22,6 +22,8 @@
 #include "Combat/AnjiaoDamageableComponent.h"
 #include "AnjiaoSaveSubsystem.h"
 #include "Save/AnjiaoSaveWorldBridge.h"
+#include "AnjiaoUiService.h"
+#include "AnjiaoGameSession.h"
 #include "Misc/Paths.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
@@ -449,13 +451,22 @@ void AnjiaoAssemblyRoot::AssembleWorld(UWorld* World)
 		}
 	}
 
+	// ✅ C12（MOD-UI）已兑现：只读 HUD 与意图（UiService World 级 + SettingsService 进程级）+ 五链贯通验收。
+	//    绑定 id = "UiIntent"（IAnjiaoUiIntentApi，八条意图 + 只读消费面）；会话编排（创建链/意图路由/Pawn 生成单入口）
+	//    在 AnjiaoGameSession（装配侧，B-4 零业务规则）。U 组具体内容 ⛔OPEN-0248~0253 留接缝。
+	UAnjiaoUiService* Ui = World->GetSubsystem<UAnjiaoUiService>();
+	checkf(Ui, TEXT("[Anjiao] AssembleWorld: UAnjiaoUiService missing — host whitelist broken (D-1)."));
+	ANJIAO_BIND_API_WORLD(FName(TEXT("UiIntent")), Ui);
+	AnjiaoGameSession::AssembleSession(World);
+
 	UE_LOG(LogTemp, Log,
-		TEXT("[Anjiao] Assembly root (world '%s'): 13 API services bound (WorldIndex C3, CharacterPressure C4, CombatDice+CombatService C5, ItemService C6, ActionGate C8, FacilityService+FoodService C9, EcoService+MagicService C10, EconomyService+DungeonService C11, SaveWorldBridge C7); combat readout + daily settle providers (S2/S3/S5/S6) + buff request sink injected; C12 seam remains at this single site (D-7)."),
+		TEXT("[Anjiao] Assembly root (world '%s'): 14 API services bound (WorldIndex C3, CharacterPressure C4, CombatDice+CombatService C5, ItemService C6, ActionGate C8, FacilityService+FoodService C9, EcoService+MagicService C10, EconomyService+DungeonService C11, SaveWorldBridge C7, UiIntent C12); combat readout + daily settle providers (S2/S3/S5/S6) + buff request sink + C12 session (create chain/intent routing/Pawn spawn) injected (D-7)."),
 		*GetNameSafe(World));
 }
 
 void AnjiaoAssemblyRoot::DisassembleWorld()
 {
+	AnjiaoGameSession::DisassembleSession();
 	FAnjiaoServiceRegistry::Get().UnbindAllWorld();
 	UE_LOG(LogTemp, Log, TEXT("[Anjiao] Assembly root (world): unbound all (GameMode EndPlay)."));
 }

@@ -73,6 +73,17 @@ public:
 	void SetBackpackContainer(FName InContainer) { BackpackContainer = InContainer; }
 	/** 角色实例号接缝（死亡沿目标判定；装配根经主角色注入）。 */
 	void SetCharacterIdentity(FName InRowId, int64 InInstanceId) { CharacterRowId = InRowId; CharacterInstanceId = InInstanceId; }
+	/**
+	 * C12 RETURN_MENU 世界切换接缝（简单模式死亡三选一；装配根 D-7 注入 OpenLevel 回主菜单）。
+	 * 未绑定 ⇒ 只发沿 + 存档请求（C11 行为，世界切换留接缝）；绑定后 ResolveDeath RETURN_MENU 调用它。
+	 */
+	void SetReturnMenuFn(TFunction<void()> Fn) { ReturnMenuFn = MoveTemp(Fn); }
+
+	/**
+	 * C12 角色就位后重订阅死亡沿（创建链/读档生成角色后由装配根调用；LoadDunConfig 时角色未就位）。
+	 * 幂等：先撤旧句柄再订阅 EVT-CHT-002（与生产 LoadDunConfig 同路径）。
+	 */
+	void ResubscribeCharacterEvents();
 
 	// ---- RUN-* 只读面（C7 存档汇总 / 判据用） ----
 	const FAnjiaoDunInstance& GetDunInstance() const { return Instance; }
@@ -165,4 +176,7 @@ private:
 
 	/** 订阅句柄（Deinitialize 移除）。 */
 	FDelegateHandle HpZeroCrossedHandle;
+
+	/** C12 RETURN_MENU 世界切换接缝（装配根注入；未绑定 ⇒ 只发沿 + 存档请求）。 */
+	TFunction<void()> ReturnMenuFn;
 };

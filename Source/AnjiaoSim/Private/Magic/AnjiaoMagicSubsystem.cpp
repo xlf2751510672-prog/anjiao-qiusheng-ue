@@ -330,6 +330,23 @@ bool UAnjiaoMagicSubsystem::RequestSlotRecovery(int32 Ring)
 	return true;
 }
 
+void UAnjiaoMagicSubsystem::ResubscribeCharacterEvents()
+{
+	// C12：角色就位后重订阅（幂等；先撤旧句柄再订阅，与生产 LoadMagicConfig 同路径）。
+	if (Damageable != nullptr)
+	{
+		if (DamageResolvedHandle.IsValid()) { Damageable->OnDamageResolved().Remove(DamageResolvedHandle); }
+		if (HpZeroCrossedHandle.IsValid()) { Damageable->OnHpZeroCrossed().Remove(HpZeroCrossedHandle); }
+		DamageResolvedHandle = Damageable->OnDamageResolved().AddUObject(this, &UAnjiaoMagicSubsystem::OnDamageResolved);
+		HpZeroCrossedHandle = Damageable->OnHpZeroCrossed().AddUObject(this, &UAnjiaoMagicSubsystem::OnHpZeroCrossed);
+	}
+	if (Character != nullptr)
+	{
+		if (RestSettledHandle.IsValid()) { Character->OnRestSettled().Remove(RestSettledHandle); }
+		RestSettledHandle = Character->OnRestSettled().AddUObject(this, &UAnjiaoMagicSubsystem::OnRestSettled);
+	}
+}
+
 void UAnjiaoMagicSubsystem::RecoverAllSlotsLongRest()
 {
 	// ✅OPEN-0242 已决：长休一次性回满全部环位（绕过饥饿/理智阈值，长休特例）。

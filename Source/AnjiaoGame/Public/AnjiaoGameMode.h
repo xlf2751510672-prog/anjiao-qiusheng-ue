@@ -9,8 +9,8 @@
  * AAnjiaoGameMode — M_Principal 的 GameMode（DefaultEngine.ini GlobalDefaultGameMode 接线）。
  * 装配侧 only（B-4：AnjiaoGame 零业务规则）。
  *
- * ⛔ 接缝：角色 Pawn 生成权威归本类（ARC-OWNERSHIP D-4 / SEQ-CHAR-CREATE C7 步，
- * ADR-S-0022 D-2），实装归 C4/C8+；DefaultPawnClass 暂留引擎默认，不猜值（L3）。
+ * 角色 Pawn 生成权威归 C12 会话编排（AnjiaoGameSession::SpawnCharacterPawn，SEQ-CHAR-CREATE C8 /
+ * SEQ-LOAD L7 同一入口，ADR-S-0022 D-2 / I-C7）；DefaultPawnClass 留引擎默认（角色经创建链/读档生成，不猜值 L3）。
  */
 UCLASS()
 class ANJIAOGAME_API AAnjiaoGameMode : public AGameModeBase
