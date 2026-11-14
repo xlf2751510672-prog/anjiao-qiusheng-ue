@@ -159,6 +159,19 @@ void UAnjiaoPressureTickService::UnregisterCharacter(UAnjiaoCharacterComponent* 
 	Characters.RemoveAll([&](const TWeakObjectPtr<UAnjiaoCharacterComponent>& W) { return W.Get() == Comp; });
 }
 
+UAnjiaoCharacterComponent* UAnjiaoPressureTickService::GetPrimaryCharacter() const
+{
+	// 单玩家首版一 World 一角色（ADR-S-0025）：取首个有效登记组件；无角色返回 nullptr（桥据此跳过角色面）。
+	for (const TWeakObjectPtr<UAnjiaoCharacterComponent>& W : Characters)
+	{
+		if (UAnjiaoCharacterComponent* C = W.Get())
+		{
+			return C;
+		}
+	}
+	return nullptr;
+}
+
 // ---- pressure provider 回调（遍历已登记组件；时钟只调函数不含规则，I-10） ----
 
 int64 UAnjiaoPressureTickService::ProviderNextDue() const

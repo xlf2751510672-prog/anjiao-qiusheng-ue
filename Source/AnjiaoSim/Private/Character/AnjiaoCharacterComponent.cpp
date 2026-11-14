@@ -40,6 +40,19 @@ void UAnjiaoCharacterComponent::SeedPeriodDueIfEmpty()
 	}
 }
 
+void UAnjiaoCharacterComponent::RestoreFromSave(const FAnjiaoCharacterAttributes& InAttr, const FAnjiaoPressures& InPressures)
+{
+	// C7 读档恢复（SEQ-LOAD L8 的 MOD-CHR 份）：整体回填，唯一 writer 仍是本组件（GWT-CHR-02）。
+	Attributes = InAttr;
+	Pressures = InPressures;
+	// 派生量零回填（档/效果位/上限/调整值/理智净值读档后现算，ADR-S-0009 D-2/D-7）。
+	// 周期 next-due 已随 Pressures 逐字恢复 ⇒ 不重播种（SeedPeriodDueIfEmpty 见非空即跳过，INV-07）。
+	LastSettledAnchorSimSeconds = -1; // DAILY 幂等锚点重置（读档后重叠日账由时钟 S0 短路，本组件不重扣代谢）
+	bInBandTransaction = false;
+	TransactionFirstBands.Reset();
+	// 读档不结算（I-8）：不 AdvancePressuresTo、不扣代谢。派生量首次查询即正确（同 C6 读档后 bEncBandInitialized 重置手法）。
+}
+
 #if WITH_DEV_AUTOMATION_TESTS
 void UAnjiaoCharacterComponent::InitializeForTest(FAnjiaoPressureCfgView&& InCfg, FAnjiaoCharacterAttributes&& InAttr, FAnjiaoPressures&& InPressures)
 {

@@ -1209,6 +1209,31 @@ FAnjiaoPresetGap UAnjiaoItemSubsystem::GetPresetGap(int32 Index) const
 	return Out;
 }
 
+// ============================================================ C7 存档采集/恢复（生产路径）
+
+void UAnjiaoItemSubsystem::ExportState(FAnjiaoItemInstances& OutInstances, FAnjiaoInventory& OutInventory,
+	FAnjiaoEquipped& OutEquipped, FAnjiaoSpoilageBindings& OutSpoilage, FAnjiaoItemPresets& OutPresets) const
+{
+	// W5 收面的 MOD-ITEM 份：只读值拷贝（发号器随面取出）。
+	OutInstances = Instances;
+	OutInventory = Inventory;
+	OutEquipped = Equipped;
+	OutSpoilage = Spoilage;
+	OutPresets = Presets;
+}
+
+void UAnjiaoItemSubsystem::ImportState(FAnjiaoItemInstances&& InInstances, FAnjiaoInventory&& InInventory,
+	FAnjiaoEquipped&& InEquipped, FAnjiaoSpoilageBindings&& InSpoilage, FAnjiaoItemPresets&& InPresets)
+{
+	// SEQ-LOAD L8/L9 的 MOD-ITEM 份：发号器逐字恢复，禁重算（GWT-ITEM-06/D-10）。
+	Instances = MoveTemp(InInstances);
+	Inventory = MoveTemp(InInventory);
+	Equipped = MoveTemp(InEquipped);
+	Spoilage = MoveTemp(InSpoilage);
+	Presets = MoveTemp(InPresets);
+	bEncBandInitialized = false; // 读档后首次查档即正确档（派生量零落盘）
+}
+
 // ============================================================ 测试夹具
 
 #if WITH_DEV_AUTOMATION_TESTS
@@ -1226,26 +1251,5 @@ void UAnjiaoItemSubsystem::InitializeWithConfigForTest(FAnjiaoItemCfgView&& View
 		Clock->RegisterExpiryHandler(EAnjiaoExpiryCategory::SPOILAGE,
 			FAnjiaoExpiryHandler::CreateUObject(this, &UAnjiaoItemSubsystem::OnExpiry));
 	}
-}
-
-void UAnjiaoItemSubsystem::ExportStateForTest(FAnjiaoItemInstances& OutInstances, FAnjiaoInventory& OutInventory,
-	FAnjiaoEquipped& OutEquipped, FAnjiaoSpoilageBindings& OutSpoilage, FAnjiaoItemPresets& OutPresets) const
-{
-	OutInstances = Instances;
-	OutInventory = Inventory;
-	OutEquipped = Equipped;
-	OutSpoilage = Spoilage;
-	OutPresets = Presets;
-}
-
-void UAnjiaoItemSubsystem::ImportStateForTest(FAnjiaoItemInstances&& InInstances, FAnjiaoInventory&& InInventory,
-	FAnjiaoEquipped&& InEquipped, FAnjiaoSpoilageBindings&& InSpoilage, FAnjiaoItemPresets&& InPresets)
-{
-	Instances = MoveTemp(InInstances); // 发号器逐字恢复，禁重算（GWT-ITEM-06）
-	Inventory = MoveTemp(InInventory);
-	Equipped = MoveTemp(InEquipped);
-	Spoilage = MoveTemp(InSpoilage);
-	Presets = MoveTemp(InPresets);
-	bEncBandInitialized = false; // 读档后首次查档即正确档（派生量零落盘）
 }
 #endif

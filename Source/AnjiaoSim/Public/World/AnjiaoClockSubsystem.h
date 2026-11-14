@@ -179,6 +179,20 @@ public:
 	/** RUN-GAME-CLOCK 只读面（C7 存档汇总用；SchemaVersion 盖章归 C7）。 */
 	const FAnjiaoGameClock& GetGameClock() const { return Clock; }
 
+	// ---- C7 读档恢复口（MOD-SAV 经桥调用；读档不结算 I-8，零 JOB/零事件/零口粮扣减） ----
+
+	/**
+	 * 读档恢复时钟与到期队列（SEQ-LOAD L8/L9 的 MOD-WRL 份）：
+	 * SimSeconds 逐字恢复（经全工程唯一赋值点助手，GWT-WRL-02 仍 = 1）；到期队列整队恢复（按绝对时刻自然到期）；
+	 * 发号器 NextExpirySeqId 恢复到队列最大 SeqId 之后（不重算、不撞号）；扫描锚点重置（读档后首帧按绝对时刻扫描）。
+	 * 不推进时间、不跑日结算、不发任何 EVT-WRL-*（读一次档不扣一天口粮，I-8/GWT-LOAD-04）。
+	 * S0 幂等锚点 LastSettledAnchorSimSeconds 恢复到「不大于 SimSeconds 的最近锚点」（读档后重叠日账短路）。
+	 */
+	void RestoreFromSave(int64 InSimSeconds, const TArray<FAnjiaoExpiryEntry>& InExpiryQueue);
+
+	/** 存档请求队列消费口（C7：MOD-SAV 取走已投递请求后清空；写盘归 MOD-SAV，链内零 Flush）。 */
+	void DrainPendingSaveRequests(TArray<TPair<FName, int64>>& OutRequests);
+
 #if WITH_DEV_AUTOMATION_TESTS
 	/**
 	 * 测试夹具注入口（仅测试编译期可见）：直构日历视图，绕过资产加载。
@@ -194,8 +208,13 @@ public:
 private:
 	// ---- 边界检测与结算（JOB-CLOCK-ADVANCE 是唯一边界检测者，ARC-TICK D-4） ----
 
-	/** 逐边界补齐到 Target（快进与正常推进同一条链，D-6）；SimSeconds 唯一赋值点在此。 */
+	/** 逐边界补齐到 Target（快进与正常推进同一条链，D-6）；经 AssignSimSeconds 单点助手写时刻。 */
 	void AdvanceTo(int64 TargetSimSeconds);
+	/**
+	 * 全工程 SimSeconds 的唯一赋值点（GWT-WRL-02：赋值点 = 1，MOD-WRL 唯一 writer）。
+	 * AdvanceTo（推进）与 RestoreFromSave（读档恢复）都经此助手——两条路径共用一个赋值点，判据仍 = 1。
+	 */
+	void AssignSimSeconds(int64 NewSimSeconds);
 	/** 下一个相位边界（严格 > T；从日历行算，不写死小时）。 */
 	int64 NextPhaseBoundaryAfter(int64 T) const;
 	/** 下一个日结算锚点（严格 > T；CAL-ANCHOR-DAILY 行换算）。 */

@@ -35,6 +35,9 @@ public:
 	void RegisterCharacter(UAnjiaoCharacterComponent* Comp);
 	void UnregisterCharacter(UAnjiaoCharacterComponent* Comp);
 
+	/** 主角色取数口（C7 桥采集/恢复用；单玩家首版一 World 一角色，ADR-S-0025；无角色返回 nullptr）。 */
+	UAnjiaoCharacterComponent* GetPrimaryCharacter() const;
+
 #if WITH_DEV_AUTOMATION_TESTS
 	/**
 	 * 测试夹具注入口（仅测试编译期可见）：直构配置视图 + 指定时钟，绕过资产加载。

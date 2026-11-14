@@ -109,6 +109,19 @@ public:
 	/** 超重扣体力标记位（供 JOB-PRESSURE-TICK 经 API-CHR-009 读；本模块不自起周期，SM-ENCUMBRANCE）。 */
 	bool IsOverloadVigorDrainActive() const { return bOverloadDrain; }
 
+	// ---- C7 存档采集/恢复口（生产路径；MOD-SAV 经桥调用，唯一 writer 仍是本子系统） ----
+
+	/** 五面整体取出（W5 收面的 MOD-ITEM 份；只读值拷贝，发号器随面取出）。 */
+	void ExportState(FAnjiaoItemInstances& OutInstances, FAnjiaoInventory& OutInventory,
+		FAnjiaoEquipped& OutEquipped, FAnjiaoSpoilageBindings& OutSpoilage, FAnjiaoItemPresets& OutPresets) const;
+
+	/**
+	 * 五面整体回填（SEQ-LOAD L8/L9 的 MOD-ITEM 份）：发号器 NextInstanceId 逐字恢复、禁重算（GWT-ITEM-06/D-10）。
+	 * 派生量零回填（负重档读档后首次查询即正确，bEncBandInitialized 重置）；读档不结算（I-8）。
+	 */
+	void ImportState(FAnjiaoItemInstances&& InInstances, FAnjiaoInventory&& InInventory,
+		FAnjiaoEquipped&& InEquipped, FAnjiaoSpoilageBindings&& InSpoilage, FAnjiaoItemPresets&& InPresets);
+
 #if WITH_DEV_AUTOMATION_TESTS
 	/**
 	 * 测试夹具注入口（仅测试编译期可见）：直构配置视图 + 指定时钟/内容口，绕过资产加载。
@@ -116,11 +129,13 @@ public:
 	 */
 	void InitializeWithConfigForTest(FAnjiaoItemCfgView&& View, UAnjiaoClockSubsystem* InClock, const IAnjiaoContentApi* InContent);
 
-	/** 测试存档往返：五面整体取出/回填（C7 生产路径同形；发号器逐字恢复不重算，GWT-ITEM-06）。 */
+	/** 测试别名（C6 既有测试用；生产路径同形，转发到 ExportState/ImportState）。 */
 	void ExportStateForTest(FAnjiaoItemInstances& OutInstances, FAnjiaoInventory& OutInventory,
-		FAnjiaoEquipped& OutEquipped, FAnjiaoSpoilageBindings& OutSpoilage, FAnjiaoItemPresets& OutPresets) const;
+		FAnjiaoEquipped& OutEquipped, FAnjiaoSpoilageBindings& OutSpoilage, FAnjiaoItemPresets& OutPresets) const
+	{ ExportState(OutInstances, OutInventory, OutEquipped, OutSpoilage, OutPresets); }
 	void ImportStateForTest(FAnjiaoItemInstances&& InInstances, FAnjiaoInventory&& InInventory,
-		FAnjiaoEquipped&& InEquipped, FAnjiaoSpoilageBindings&& InSpoilage, FAnjiaoItemPresets&& InPresets);
+		FAnjiaoEquipped&& InEquipped, FAnjiaoSpoilageBindings&& InSpoilage, FAnjiaoItemPresets&& InPresets)
+	{ ImportState(MoveTemp(InInstances), MoveTemp(InInventory), MoveTemp(InEquipped), MoveTemp(InSpoilage), MoveTemp(InPresets)); }
 #endif
 
 private:

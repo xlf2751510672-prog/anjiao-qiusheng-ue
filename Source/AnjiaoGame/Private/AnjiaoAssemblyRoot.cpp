@@ -9,6 +9,9 @@
 #include "Combat/AnjiaoCombatSubsystem.h"
 #include "Combat/AnjiaoDiceService.h"
 #include "Item/AnjiaoItemSubsystem.h"
+#include "AnjiaoSaveSubsystem.h"
+#include "Save/AnjiaoSaveWorldBridge.h"
+#include "Misc/Paths.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 
@@ -25,7 +28,9 @@ void AnjiaoAssemblyRoot::AssembleProcess(UGameInstance* GameInstance)
 	// ✅ C3（MOD-WRL）已兑现：时钟/日历（API-WRL-001~008，IAnjiaoClockApi）。
 	//    绑定 id = "WorldClock"；宿主进程级（ARC-OWNERSHIP D-2 白名单第①件，跨 World 不销毁）。
 	//    LoadCalendar 在 SEQ-BOOT 世界生成之前（模块卡 §3）；缺行启动断言报 OPEN 号（GWT-WRL-07）。
-	// ⛔ 接缝 C7（MOD-SAV）：存档会话 Subsystem               → ANJIAO_BIND_API_PROCESS(...)
+	// ✅ C7（MOD-SAV）已兑现：存档会话（API-SAV-001~010 + DAILY，IAnjiaoSaveApi）。
+	//    绑定 id = "SaveSession"；宿主进程级（ARC-OWNERSHIP D-2 白名单第④件，跨 World 不销毁）。
+	//    BootSaveSession 跑 SEQ-BOOT B6~B8（面清单自检 + 读设置 + 读索引，只列不载）；桥与战斗读数在世界域注入。
 	// ============================================================================
 	checkf(GameInstance, TEXT("[Anjiao] AssembleProcess: GameInstance host is null (D-7)."));
 
@@ -39,8 +44,15 @@ void AnjiaoAssemblyRoot::AssembleProcess(UGameInstance* GameInstance)
 	Clock->LoadCalendar(); // SEQ-BOOT：日历一次成型；先于世界生成（否则首日结算丢失）。
 	ANJIAO_BIND_API_PROCESS(FName(TEXT("WorldClock")), Clock);
 
+	UAnjiaoSaveSubsystem* Save = GameInstance->GetSubsystem<UAnjiaoSaveSubsystem>();
+	checkf(Save, TEXT("[Anjiao] AssembleProcess: UAnjiaoSaveSubsystem missing — host whitelist broken (D-2)."));
+	// SEQ-BOOT B6~B8：存档根目录 = 项目 Saved/SaveGames（一槽一文件 + 索引 + 设置）。
+	const FString SaveDir = FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("SaveGames"));
+	Save->BootSaveSession(SaveDir);
+	ANJIAO_BIND_API_PROCESS(FName(TEXT("SaveSession")), Save);
+
 	UE_LOG(LogTemp, Log,
-		TEXT("[Anjiao] Assembly root (process): 2 API services bound (ContentSnapshot C2, WorldClock C3); C7 seam remains at this single site (D-7)."));
+		TEXT("[Anjiao] Assembly root (process): 3 API services bound (ContentSnapshot C2, WorldClock C3, SaveSession C7); bridge injected at world scope (D-7)."));
 }
 
 void AnjiaoAssemblyRoot::DisassembleProcess()
@@ -69,7 +81,11 @@ void AnjiaoAssemblyRoot::AssembleWorld(UWorld* World)
 	//    绑定 id = "ItemService"；宿主 World 级 UWorldSubsystem（物品宿主是容器不是持物者，D-7）。
 	//    LoadItemConfig 在 SEQ-BOOT 显式调用（同 C3/C4/C5）；四组空列接缝被请求时断言报号（GWT-ITEM-07）。
 	//    角色登记（RegisterCharacter）归创建链 B15；C6 测试夹具直注。上游接缝：API-CHR-005/001/004 + 时钟。
-	// ⛔ 接缝 C8（MOD-INP/MOD-CLS）：门控与成长 → ANJIAO_BIND_API_WORLD(...)
+	// ✅ C7（MOD-SAV）已兑现：面采集/回写桥（IAnjiaoSaveBridge 的 Sim 侧实现）。
+	//    绑定 id = "SaveWorldBridge"；宿主 World 级。装配根把桥注入进程级 Save 会话（SetBridge）。
+	//    战斗态读数接缝（API-INP-005）归 C8：本批不注入 ⇒ CanSaveNow 保守拒绝 + Development 断言（D-7，禁默认放行）；
+	//    C7 测试经夹具注入战斗读数。PIE 冒烟只验装配绑定，不触发存档（同 C3~C6 上游闸门先挡手法）。
+	// ⛔ 接缝 C8（MOD-INP/MOD-CLS）：门控与成长 + 战斗态读数注入 → ANJIAO_BIND_API_WORLD(...)
 	// ⛔ 接缝 C9（MOD-BLD/MOD-FOOD）：设施调度/食谱腐坏 → ANJIAO_BIND_API_WORLD(...)
 	// ⛔ 接缝 C10（MOD-ECO/MOD-MGC）：生态结算/法术增益位 → ANJIAO_BIND_API_WORLD(...)
 	// ⛔ 接缝 C11（MOD-ECON/MOD-DUN）：定价交易/地牢撤离（冻结项零代码）→ ANJIAO_BIND_API_WORLD(...)
@@ -104,8 +120,20 @@ void AnjiaoAssemblyRoot::AssembleWorld(UWorld* World)
 	Item->LoadItemConfig(); // SEQ-BOOT：物品配置一次成型；四组空列接缝被请求时断言报号（GWT-ITEM-07）。
 	ANJIAO_BIND_API_WORLD(FName(TEXT("ItemService")), Item);
 
+	// C7：面采集/回写桥（World 级）+ 注入进程级 Save 会话（桥在 Sim，Save 不依赖 Sim，B-3）。
+	UAnjiaoSaveWorldBridge* SaveBridge = World->GetSubsystem<UAnjiaoSaveWorldBridge>();
+	checkf(SaveBridge, TEXT("[Anjiao] AssembleWorld: UAnjiaoSaveWorldBridge missing — host whitelist broken (D-1)."));
+	ANJIAO_BIND_API_WORLD(FName(TEXT("SaveWorldBridge")), SaveBridge);
+	if (GI != nullptr)
+	{
+		if (UAnjiaoSaveSubsystem* Save = GI->GetSubsystem<UAnjiaoSaveSubsystem>())
+		{
+			Save->SetBridge(SaveBridge); // 收面/回填经桥（D-1/I-5）；战斗读数接缝归 C8（本批不注入）。
+		}
+	}
+
 	UE_LOG(LogTemp, Log,
-		TEXT("[Anjiao] Assembly root (world '%s'): 5 API services bound (WorldIndex C3, CharacterPressure C4, CombatDice+CombatService C5, ItemService C6); C8~C11 seams remain at this single site (D-7)."),
+		TEXT("[Anjiao] Assembly root (world '%s'): 6 API services bound (WorldIndex C3, CharacterPressure C4, CombatDice+CombatService C5, ItemService C6, SaveWorldBridge C7); C8~C11 seams remain at this single site (D-7)."),
 		*GetNameSafe(World));
 }
 

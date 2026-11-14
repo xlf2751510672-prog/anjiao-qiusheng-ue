@@ -120,6 +120,75 @@ UAnjiaoDamageableComponent* UAnjiaoCombatSubsystem::FindDamageable(FName RowId, 
 	return nullptr;
 }
 
+// ---------------------------------------------------------------- C7 存档采集/恢复（MOD-SAV 经桥调用）
+
+const FAnjiaoRngStreams& UAnjiaoCombatSubsystem::GetRngStreams() const
+{
+	checkf(DiceService.IsValid(), TEXT("[Anjiao] GetRngStreams: dice service not built (SEQ-BOOT / test fixture)."));
+	return DiceService->GetStreams();
+}
+
+void UAnjiaoCombatSubsystem::CollectVitalsAndMitigations(TArray<FAnjiaoVitalsEntry>& OutVitals,
+	TArray<FAnjiaoMitigationsEntry>& OutMitigations) const
+{
+	// W5 收面的 MOD-CHT 份：遍历已登记可伤组件，按行 ID + 实例号自带寻址键（65 §2.3/2.4 逐实体一份）。
+	for (const TWeakObjectPtr<UAnjiaoDamageableComponent>& W : Damageables)
+	{
+		UAnjiaoDamageableComponent* C = W.Get();
+		if (!C)
+		{
+			continue;
+		}
+		FAnjiaoVitalsEntry V;
+		V.RowId = C->GetRowId();
+		V.InstanceId = C->GetInstanceId();
+		V.Vitals = C->GetVitals();
+		OutVitals.Add(V);
+
+		FAnjiaoMitigationsEntry M;
+		M.RowId = C->GetRowId();
+		M.InstanceId = C->GetInstanceId();
+		M.Mitigations = C->GetMitigations();
+		OutMitigations.Add(M);
+	}
+}
+
+bool UAnjiaoCombatSubsystem::RestoreFromSave(const FAnjiaoRngStreams& InStreams,
+	const TArray<FAnjiaoVitalsEntry>& InVitals, const TArray<FAnjiaoMitigationsEntry>& InMitigations)
+{
+	// L9：随机流逐字恢复（BaseSeed + DrawsUsed；禁重放历史，D-10/ADR-S-0010 D-1）。
+	checkf(DiceService.IsValid(), TEXT("[Anjiao] RestoreFromSave: dice service not built."));
+	DiceService->RestoreStreams(InStreams);
+
+	// L8：逐实体面按行 ID + 实例号定位组件回填（RestoreVitals 内含越界断言不截断，OPEN-0227）。
+	for (const FAnjiaoVitalsEntry& V : InVitals)
+	{
+		UAnjiaoDamageableComponent* C = FindDamageable(V.RowId, V.InstanceId);
+		if (C == nullptr)
+		{
+			// 行 ID 悬空（实体未登记）⇒ 返回 false，由 MOD-SAV 断言报号（不静默跳过，L10）。
+			UE_LOG(LogTemp, Warning,
+				TEXT("[Anjiao] RestoreFromSave: vitals entity %s#%lld not registered (dangling row id)."),
+				*V.RowId.ToString(), V.InstanceId);
+			return false;
+		}
+		C->RestoreVitals(V.Vitals);
+	}
+	for (const FAnjiaoMitigationsEntry& M : InMitigations)
+	{
+		UAnjiaoDamageableComponent* C = FindDamageable(M.RowId, M.InstanceId);
+		if (C == nullptr)
+		{
+			UE_LOG(LogTemp, Warning,
+				TEXT("[Anjiao] RestoreFromSave: mitigations entity %s#%lld not registered (dangling row id)."),
+				*M.RowId.ToString(), M.InstanceId);
+			return false;
+		}
+		C->RestoreMitigations(M.Mitigations);
+	}
+	return true;
+}
+
 FAnjiaoAttackResolution UAnjiaoCombatSubsystem::ResolveAttack(const FAnjiaoAttackIntent& Intent)
 {
 	FAnjiaoAttackResolution Out;

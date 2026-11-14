@@ -68,6 +68,14 @@ public:
 	const FAnjiaoCharacterAttributes& GetAttributes() const { return Attributes; }
 	const FAnjiaoPressures& GetPressures() const { return Pressures; }
 
+	/**
+	 * C7 读档恢复口（SEQ-LOAD L8 的 MOD-CHR 份；MOD-SAV 经桥调用）：属性/压力面整体回填。
+	 * 唯一 writer 仍是本组件（恢复也是写入口，GWT-CHR-02）；派生量（档/效果位/上限/调整值/理智净值）零回填、读档后现算。
+	 * 周期 next-due 逐字恢复（不覆盖、不重播种，INV-07 绝对截止自然补算）；事务态清零；DAILY 幂等锚点重置。
+	 * 读档不结算（I-8）：不推进压力、不扣代谢。
+	 */
+	void RestoreFromSave(const FAnjiaoCharacterAttributes& InAttr, const FAnjiaoPressures& InPressures);
+
 	// ---- C5/C8 接缝解析器（未绑定即断言报号；本模块零自研叠加/伤害/治疗） ----
 
 	/** ⛔ C5 API-CHT-003：实时值合算（基础值 + 修改器列表 → 实时值）。修改器非空且未绑定 → 断言。 */

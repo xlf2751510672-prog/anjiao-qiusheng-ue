@@ -340,8 +340,8 @@ void UAnjiaoClockSubsystem::AdvanceTo(int64 TargetSimSeconds)
 		const bool bExpiryAtNext = (Next == NextExpiry);
 		const bool bPressureAtNext = (Next == NextPressure);
 
-		// ★ 全工程 SimSeconds 的唯一赋值点（GWT-WRL-02：赋值点 = 1，MOD-WRL 唯一 writer）。
-		Clock.SimSeconds += (Next - Clock.SimSeconds);
+		// ★ 全工程 SimSeconds 的唯一赋值点经 AssignSimSeconds 助手（GWT-WRL-02：赋值点 = 1，MOD-WRL 唯一 writer）。
+		AssignSimSeconds(Next);
 
 		if (bPhaseAtNext)
 		{
@@ -369,6 +369,55 @@ void UAnjiaoClockSubsystem::AdvanceTo(int64 TargetSimSeconds)
 	{
 		ExpiryFlushEvents(Clock.SimSeconds);
 	}
+}
+
+void UAnjiaoClockSubsystem::AssignSimSeconds(int64 NewSimSeconds)
+{
+	// ★ 全工程 SimSeconds 的唯一赋值点（GWT-WRL-02：赋值点 = 1，MOD-WRL 唯一 writer）。
+	// 推进（AdvanceTo）与读档恢复（RestoreFromSave）共用此助手——两条路径一个赋值点。
+	Clock.SimSeconds = NewSimSeconds;
+}
+
+// ---------------------------------------------------------------- C7 读档恢复（MOD-SAV 经桥调用）
+
+void UAnjiaoClockSubsystem::RestoreFromSave(int64 InSimSeconds, const TArray<FAnjiaoExpiryEntry>& InExpiryQueue)
+{
+	// SEQ-LOAD L8/L9 的 MOD-WRL 份：逐字恢复，读档不结算（I-8）——不推进时间、不跑日结算、不发 EVT-WRL-*。
+	checkf(InSimSeconds >= 0,
+		TEXT("[Anjiao] RestoreFromSave: SimSeconds=%lld < 0 (save corrupt; clock starts at 0, ADR-S-0008 D-1)."),
+		InSimSeconds);
+	AssignSimSeconds(InSimSeconds); // 经唯一赋值点（GWT-WRL-02 仍 = 1）
+
+	// 到期队列整队恢复（按绝对时刻自然到期，无需重算剩余，62 §2.6）。
+	ExpiryQueue = InExpiryQueue;
+	// 发号器恢复到队列最大 SeqId 之后（不重算、不撞号，D-10 同型）。
+	int64 MaxSeq = 0;
+	for (const FAnjiaoExpiryEntry& Entry : ExpiryQueue)
+	{
+		MaxSeq = FMath::Max(MaxSeq, Entry.SeqId);
+	}
+	NextExpirySeqId = MaxSeq + 1;
+
+	// 扫描锚点重置：读档后首帧按绝对时刻扫描（LastExpiryScanSecond < SimSeconds ⇒ MaybeScanExpiry 触发）。
+	LastExpiryScanSecond = InSimSeconds - 1;
+	RemainderMicroseconds = 0; // 帧 delta 累加器清零（读档不携带旧帧余数）
+
+	// S0 幂等锚点恢复到「不大于 SimSeconds 的最近日结算锚点」（读档后重叠日账短路，不重扣口粮）。
+	// 由 NextDailyAnchorAfter 的反向推算：最近锚点 = 严格 > SimSeconds 的下一锚点 − 一日之长（锚点周期 = 日长）。
+	const int64 NextAnchor = NextDailyAnchorAfter(InSimSeconds);
+	LastSettledAnchorSimSeconds = NextAnchor - AnjiaoTimeRules::DayLengthSimSeconds;
+
+	UE_LOG(LogTemp, Log,
+		TEXT("[Anjiao] Clock restored from save (C7, SEQ-LOAD L8/L9): SimSeconds=%lld expiry=%d nextSeq=%lld ")
+		TEXT("lastAnchor=%lld — no settlement, no events (I-8: loading does not advance a day)."),
+		InSimSeconds, ExpiryQueue.Num(), NextExpirySeqId, LastSettledAnchorSimSeconds);
+}
+
+void UAnjiaoClockSubsystem::DrainPendingSaveRequests(TArray<TPair<FName, int64>>& OutRequests)
+{
+	// C7：MOD-SAV 取走已投递的存档请求（trigger, key）后清空；写盘归 MOD-SAV（链内零 Flush，I-7）。
+	OutRequests = MoveTemp(PendingSaveRequests);
+	PendingSaveRequests.Reset();
 }
 
 int64 UAnjiaoClockSubsystem::NextExpiryDeadline() const

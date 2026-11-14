@@ -9,11 +9,14 @@ public class AnjiaoSave : ModuleRules
 	{
 		PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
 
+		// B-3：只含 AnjiaoCore + 引擎模块。JsonUtilities/Json 是引擎模块（API-SAV-010 单向调试导出用），合规。
 		PublicDependencyModuleNames.AddRange(new string[]
 		{
 			"Core",
 			"CoreUObject",
 			"Engine",
+			"Json",
+			"JsonUtilities",
 			"AnjiaoCore"
 		});
 	}
