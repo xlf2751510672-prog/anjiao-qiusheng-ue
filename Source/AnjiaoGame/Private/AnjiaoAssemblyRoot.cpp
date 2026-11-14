@@ -5,6 +5,7 @@
 #include "Data/AnjiaoContentSubsystem.h"
 #include "World/AnjiaoClockSubsystem.h"
 #include "World/AnjiaoWorldIndexSubsystem.h"
+#include "Character/AnjiaoPressureTickService.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 
@@ -53,7 +54,10 @@ void AnjiaoAssemblyRoot::AssembleWorld(UWorld* World)
 	//
 	// ✅ C3（MOD-WRL）已兑现：空间索引（API-WRL-009~011，IAnjiaoWorldIndexApi）。
 	//    绑定 id = "WorldIndex"；宿主 World 级（探索进度按 World 分仓，主世界不因进地牢丢失）。
-	// ⛔ 接缝 C4（MOD-CHR）：属性/三压力服务   → ANJIAO_BIND_API_WORLD(...)
+	// ✅ C4（MOD-CHR）已兑现：属性/三压力节拍服务（CG-ATTR，JOB-PRESSURE-TICK）。
+	//    绑定 id = "CharacterPressure"（非编号 API-*，不预占号段 L10）；宿主 World 级 UWorldSubsystem。
+	//    LoadPressureConfig 在 SEQ-BOOT 显式调用（同 C3 LoadCalendar）；缺行启动断言报 OPEN-0223（GWT-ATTR-08）。
+	//    每角色 IAnjiaoCharacterApi 由 UAnjiaoCharacterComponent 实现，B15 创建链生成时经 RegisterCharacter 登记。
 	// ⛔ 接缝 C5（MOD-CHT）：骰子唯一入口（非 UObject，ARC-RNG）→ ANJIAO_BIND_API_WORLD(..., MakeShared<...>())
 	//                        伤害管线 / 叠加统一服务（API-CHT-003 唯一合算点）
 	// ⛔ 接缝 C6（MOD-ITEM）：容器/发号器服务 → ANJIAO_BIND_API_WORLD(...)
@@ -68,8 +72,13 @@ void AnjiaoAssemblyRoot::AssembleWorld(UWorld* World)
 	checkf(WorldIndex, TEXT("[Anjiao] AssembleWorld: UAnjiaoWorldIndexSubsystem missing — host whitelist broken (D-1)."));
 	ANJIAO_BIND_API_WORLD(FName(TEXT("WorldIndex")), WorldIndex);
 
+	UAnjiaoPressureTickService* Pressure = World->GetSubsystem<UAnjiaoPressureTickService>();
+	checkf(Pressure, TEXT("[Anjiao] AssembleWorld: UAnjiaoPressureTickService missing — host whitelist broken (D-1)."));
+	Pressure->LoadPressureConfig(); // SEQ-BOOT：压力配置一次成型 + 向时钟登记 JOB-PRESSURE-TICK provider。
+	ANJIAO_BIND_API_WORLD(FName(TEXT("CharacterPressure")), Pressure);
+
 	UE_LOG(LogTemp, Log,
-		TEXT("[Anjiao] Assembly root (world '%s'): 1 API service bound (WorldIndex, C3); C4~C11 seams remain at this single site (D-7)."),
+		TEXT("[Anjiao] Assembly root (world '%s'): 2 API services bound (WorldIndex C3, CharacterPressure C4); C5~C11 seams remain at this single site (D-7)."),
 		*GetNameSafe(World));
 }
 

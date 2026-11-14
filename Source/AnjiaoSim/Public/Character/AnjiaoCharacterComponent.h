@@ -1,0 +1,150 @@
+// Anjiao · UAnjiaoCharacterComponent — MOD-CHR 角色宿主（C4；模块卡 22 §4 第一行）。
+// Actor 级（UActorComponent，AnjiaoSim；接口 IAnjiaoCharacterApi 在 AnjiaoCore）。
+// 持有：RUN-CHR-ATTRIBUTES + RUN-CHR-PRESSURES（唯一 writer = 本组件，ARC-OWNERSHIP D-5）。
+// 口径：ADR-S-0009（next-due 批量补算 D-1 / 档位派生 D-2 / 池项为源 D-3 / 求值外包 D-4 / 定点累加 D-5 / 值走表 D-6 / 存档面 D-7）；
+//       40-STATE/41（三条派生档位机，沿=首末档比较）；30-CONTRACT/32（16 签名 + DAILY + 2 EVT）。
+// 纪律：零 SpawnActor/Destroy、零随机（INV-01）、零实时秒、链内零 Flush（I-7）、零自算 AC 合计/伤害（INV-02）、
+//       零叠加规则（FORM-STACK-01 外包 API-CHT-003）、档/效果位/上限/调整值/理智净值全派生不落盘。
+// C5/C8 依赖留 ⛔ 接缝（TFunction 解析器，未绑定即断言报号）：实时值合算 / 治疗 / 等级 / 每级固定值 / 归零扣血。
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Components/ActorComponent.h"
+#include "Services/AnjiaoCharacterApi.h"
+#include "State/AnjiaoCharacterState.h"
+#include "Character/AnjiaoPressureCfgView.h"
+#include "AnjiaoCharacterComponent.generated.h"
+
+UCLASS(ClassGroup = (Anjiao), meta = (BlueprintSpawnableComponent))
+class ANJIAOSIM_API UAnjiaoCharacterComponent : public UActorComponent, public IAnjiaoCharacterApi
+{
+	GENERATED_BODY()
+
+public:
+	UAnjiaoCharacterComponent();
+
+	// ---- IAnjiaoCharacterApi（32 §2；002/012 静态纯函数在 AnjiaoAttributeRules） ----
+	virtual int32 GetAbilityScore(EAnjiaoAbility Attr) const override;
+	virtual void SetBaseAbilityScore(EAnjiaoAbility Attr, int32 Score, FName Reason) override;
+	virtual void ApplyAbilityModifier(EAnjiaoAbility Attr, int32 Delta, FName SourceId, bool bRemove) override;
+	virtual FAnjiaoCarryCapacity GetCarryCapacityKg() const override;
+	virtual FAnjiaoArmorClassInputs GetArmorClassInputs() const override;
+	virtual void GrantDistributablePoints(int32 Delta, FName CauseId) override;
+	virtual double ApplyGoldDelta(double Delta, FName CauseId) override;
+	virtual FAnjiaoHitDieOutcome SpendHitDie() override;
+	virtual void ResetHitDice() override;
+	virtual FAnjiaoPressureReadout GetPressureReadout(EAnjiaoPressureId PressureId) const override;
+	virtual FAnjiaoPressureEffects GetPressureEffects() const override;
+	virtual int32 ApplyHungerDelta(int32 Delta, FName CauseId) override;
+	virtual int32 SpendVigor(int32 Delta, FName CauseId) override;
+	virtual void AddSanityContribution(const FAnjiaoSanityContribution& Contribution) override;
+	virtual int32 RevokeSanityContributions(FName SourceId) override;
+	virtual void DailySettlement(int64 AnchorSimSeconds) override;
+	virtual FAnjiaoPressureBandChangedSignature& OnPressureBandChanged() override { return BandChangedSubscribers; }
+	virtual FAnjiaoRestSettledSignature& OnRestSettled() override { return RestSettledSubscribers; }
+
+	// ---- JOB-PRESSURE-TICK 执行体（由 UAnjiaoPressureTickService 经时钟边界驱动；T2，ADR-S-0009 D-1） ----
+
+	/**
+	 * 批量补算三压力周期规则到 SimSeconds（next-due 绝对时刻 + n=floor((now−last)/Period) 一次应用 n 次）。
+	 * 每段内饥饿档恒定 ⇒ 体力恢复速率恒定 ⇒ 批量与逐帧精确等价（GWT-ATTR-05，设计点②）。
+	 * 只改 RUN-CHR-PRESSURES；带事件在事务内延迟到 FlushBandEvents（设计点③）。零随机/零实时/零 Flush。
+	 */
+	void AdvancePressuresTo(int64 SimSeconds);
+
+	/** 最早的压力周期 next-due（无周期行/未就绪 = MAX_int64；供时钟边界集排序）。 */
+	int64 GetNextPressureDue() const;
+
+	/** 带事务括号（设计点③）：Begin 快照首档；Flush 比末档发最终沿一次。时钟 AdvanceTo 入口/出口调。 */
+	void BeginBandTransaction();
+	void FlushBandEvents(int64 AtSimSeconds);
+
+	// ---- 配置与状态注入 ----
+
+	/** 生产路径：由 PressureTickService 传入已受检加载并启动断言通过的配置视图（拷贝）。 */
+	void InitializeWithConfig(const FAnjiaoPressureCfgView& InCfg);
+
+	/** RUN-CHR-* 只读面（C7 存档汇总 / 判据用；唯一 writer 仍是本组件写入口）。 */
+	const FAnjiaoCharacterAttributes& GetAttributes() const { return Attributes; }
+	const FAnjiaoPressures& GetPressures() const { return Pressures; }
+
+	// ---- C5/C8 接缝解析器（未绑定即断言报号；本模块零自研叠加/伤害/治疗） ----
+
+	/** ⛔ C5 API-CHT-003：实时值合算（基础值 + 修改器列表 → 实时值）。修改器非空且未绑定 → 断言。 */
+	void SetStackResolver(TFunction<int32(EAnjiaoAbility, int32, const TArray<FAnjiaoAbilityModifier>&)> Fn) { StackResolver = MoveTemp(Fn); }
+	/** ⛔ C5 API-CHT-005：治疗侧投递（生命骰恢复量 → HP）。未绑定则 SpendHitDie 只记账不投递（接缝）。 */
+	void SetHealSink(TFunction<void(int32)> Fn) { HealSink = MoveTemp(Fn); }
+	/** ⛔ C5 API-CHT-DAMAGE：归零扣血转交（类型 INTERNAL_FAILURE，OPEN-0228 ✅）。未绑定则只出位不扣血（接缝）。 */
+	void SetDamageSink(TFunction<void(int32)> Fn) { DamageSink = MoveTemp(Fn); }
+	/** ⛔ C8 API-CLS-001：等级（HD 总数 = 等级，现算）。未绑定 → SpendHitDie 断言。 */
+	void SetLevelResolver(TFunction<int32()> Fn) { LevelResolver = MoveTemp(Fn); }
+	/** ⛔ C8 API-CLS-003：每级生命骰固定值（不掷骰）。未绑定 → SpendHitDie 断言报 OPEN-0008。 */
+	void SetHitDieFixedResolver(TFunction<int32()> Fn) { HitDieFixedResolver = MoveTemp(Fn); }
+	/** 时钟读数接缝（C4 内部）：即时写入口发沿时取当前绝对 SimSeconds 盖戳（载荷带绝对时刻，32 §3）。 */
+	void SetSimSecondsResolver(TFunction<int64()> Fn) { SimSecondsResolver = MoveTemp(Fn); }
+
+#if WITH_DEV_AUTOMATION_TESTS
+	/**
+	 * 测试夹具注入口（仅测试编译期可见）：直构配置视图 + 初始 RUN 状态，绕过资产加载与创建链 B15。
+	 * 不是生产路径、不是第二套加载器；夹具值标 [测试值]，不冒充生产口径（⛔ 值仍待内容导入）。
+	 */
+	void InitializeForTest(FAnjiaoPressureCfgView&& InCfg, FAnjiaoCharacterAttributes&& InAttr, FAnjiaoPressures&& InPressures);
+#endif
+
+private:
+	// ---- 派生纯函数（读配置视图 + 当前值；零存储，ADR-S-0009 D-2） ----
+
+	/** 实时调整值（经 001 实时值 → AnjiaoAttributeRules::AbilityModifierOf）。 */
+	int32 AbilityModOf(EAnjiaoAbility Attr) const;
+	/** 压力上限（↑ 对应式：饥饿/体力 100+CON×5，理智 100+INT×5；base/×5 读 CAP/MULT 行）。 */
+	int32 PressureCapOf(EAnjiaoPressureId Pressure) const;
+	/** 当前档（查 BAND_EDGE 行，值落区间 → 档；缺行断言）。 */
+	EAnjiaoPressureBand BandOf(EAnjiaoPressureId Pressure, int32 Value) const;
+	/** 理智净值（池内取绝对值最高、池间相加；由贡献列表重算，GWT-ATTR-06）。 */
+	int32 ComputeSanityNet() const;
+	/** 体力恢复速率档（随饥饿档变：>90 DOUBLED / <30 HALVED / 否则 NORMAL；读 MULT 行倍率）。 */
+	EAnjiaoRegenRateTier VigorRegenTier() const;
+	/** 应用一次理智净变化（受日增封顶 INV-05 约束：恢复计量、扣除不限）。
+	 *  周期 tick 传 ComputeSanityNet()；INSTANT 传贡献项自身值（入池即应用并出列表，41 Row 1）。 */
+	void ApplySanityChange(int32 Net);
+	/** 跨档沿（事务内延迟；事务外即发，时刻取 CurrentSimSeconds）。 */
+	void MaybeEmitBandChange(EAnjiaoPressureId Pressure, EAnjiaoPressureBand PrevBand);
+	/** 当前绝对模拟秒（时钟读数接缝；未绑定 = 0，测试即时写沿不校验时刻）。 */
+	int64 CurrentSimSeconds() const;
+	/** 单条周期规则批量补算（n=floor((now−nextdue)/Period)+1，应用 n 次，nextdue += n×Period）。 */
+	void SettlePeriodicRule(FName RowId, int64 SimSeconds);
+	/** 体力恢复一次进位（定点累加器，RoundingMode 读表；速率档随饥饿）。 */
+	void ApplyVigorRegenTick();
+	/** 读标量行值（Numer/Denum 通用载体，设计点①；缺行断言报 OPEN-0008/行 ID）。 */
+	int32 CfgScalar(FName RowId) const;
+	double CfgRatio(FName RowId) const;
+	bool CfgFlag(FName RowId) const;
+	/** 新游戏播种周期 next-due（起点 SimSeconds=0 ⇒ next-due=Period）；仅当为空时填（读档不覆盖）。 */
+	void SeedPeriodDueIfEmpty();
+
+	// ---- 状态（RUN-CHR-* 唯一 writer = 本组件） ----
+	FAnjiaoCharacterAttributes Attributes;
+	FAnjiaoPressures Pressures;
+
+	/** 配置视图拷贝（启动期一次注入；派生只读它）。 */
+	FAnjiaoPressureCfgView Cfg;
+
+	/** DAILY 幂等锚点（-1 = 尚未结算；以 AnchorSimSeconds 为键，不用布尔位）。 */
+	int64 LastSettledAnchorSimSeconds = -1;
+
+	/** 带事务（设计点③）：事务内只改值不发沿，Flush 比首末档发最终沿一次。 */
+	bool bInBandTransaction = false;
+	TMap<EAnjiaoPressureId, EAnjiaoPressureBand> TransactionFirstBands;
+
+	/** 事件订阅口（唯一发布点本组件）。 */
+	FAnjiaoPressureBandChangedSignature BandChangedSubscribers;
+	FAnjiaoRestSettledSignature RestSettledSubscribers;
+
+	/** C5/C8 接缝解析器（⛔ 未绑定即断言报号）。 */
+	TFunction<int32(EAnjiaoAbility, int32, const TArray<FAnjiaoAbilityModifier>&)> StackResolver;
+	TFunction<void(int32)> HealSink;
+	TFunction<void(int32)> DamageSink;
+	TFunction<int32()> LevelResolver;
+	TFunction<int32()> HitDieFixedResolver;
+	TFunction<int64()> SimSecondsResolver;
+};

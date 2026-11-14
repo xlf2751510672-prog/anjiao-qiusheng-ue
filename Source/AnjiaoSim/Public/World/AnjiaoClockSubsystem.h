@@ -70,6 +70,24 @@ struct FAnjiaoWorldEventRecord
 	EAnjiaoSeason Season = EAnjiaoSeason::GROWING; // 004：切换后季
 };
 
+/**
+ * FAnjiaoPressureTickProvider — C4 MOD-CHR 向时钟登记的节拍提供者（MOD-CHR 压力结算；JOB 归 CHR 持有）。
+ * 时钟只调这五个函数、不含任何压力规则（I-10：MOD-WRL 零规则零数值）；SimSeconds 唯一赋值点不变。
+ * 由 UAnjiaoPressureTickService 在 Initialize 时注册、Deinitialize 时清除（World 级宿主，进程级时钟跨 World）。
+ * GetNextDue 回最近压力周期 next-due（无角色 = MAX_int64）；SettleTo 批量补算到绝对时刻；
+ * BeginTransaction/FlushEvents 实现「首末沿」事务（设计点③，快进只发一条沿）；DailySettle = S4 日结算。
+ */
+struct FAnjiaoPressureTickProvider
+{
+	TFunction<int64()> GetNextDue;
+	TFunction<void(int64)> SettleTo;
+	TFunction<void()> BeginTransaction;
+	TFunction<void(int64)> FlushEvents;
+	TFunction<void(int64)> DailySettle;
+
+	bool IsBound() const { return GetNextDue.IsSet(); }
+};
+
 UCLASS()
 class ANJIAOSIM_API UAnjiaoClockSubsystem : public UGameInstanceSubsystem, public IAnjiaoClockApi, public FTickableGameObject
 {
@@ -116,6 +134,13 @@ public:
 
 	/** 注册类别回调（owning 批次 B5/B8/B9/B11/B12；一类一权威，重复注册即断言）。 */
 	void RegisterExpiryHandler(EAnjiaoExpiryCategory Category, FAnjiaoExpiryHandler Handler);
+
+	// ---- C4 压力节拍提供者（MOD-CHR 经此接入 AdvanceTo 边界集，时钟不含规则 I-10） ----
+
+	/** 注册压力 provider（UAnjiaoPressureTickService 唯一调用；重复注册即断言，防第二事实源）。 */
+	void RegisterPressureTickProvider(FAnjiaoPressureTickProvider Provider);
+	/** 清除压力 provider（服务 Deinitialize 调用；清除后 AdvanceTo 退回 C3 四边界行为）。 */
+	void ClearPressureTickProvider();
 
 	/** 队列只读面（诊断/存档汇总用；C7 存档接线时取整队）。 */
 	const TArray<FAnjiaoExpiryEntry>& GetExpiryQueue() const { return ExpiryQueue; }
@@ -211,6 +236,9 @@ private:
 	int64 NextExpirySeqId = 1;
 	TMap<EAnjiaoExpiryCategory, FAnjiaoExpiryHandler> ExpiryHandlers;
 	int64 LastExpiryScanSecond = -1;
+
+	/** C4 压力节拍提供者（MOD-CHR 注册；未绑定 = C3 行为，AdvanceTo 不含压力边界）。 */
+	FAnjiaoPressureTickProvider PressureProvider;
 
 	/** 订阅方（C3 尚无其他模块；owning 批次经此订阅，不另造事件总线）。 */
 	FAnjiaoDayAdvancedSignature DayAdvancedSubscribers;

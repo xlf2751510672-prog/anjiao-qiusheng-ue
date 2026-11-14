@@ -1,0 +1,660 @@
+// Anjiao · UAnjiaoCharacterComponent 实现（C4；MOD-CHR）。
+// 口径：ADR-S-0009 D-1~D-7 / 40-STATE/41 / 30-CONTRACT/32。数值一律读 DT_PressureCfg 行（⛔OPEN-0008），
+// 结构（档→效果映射、池内取最高池间相加、定点累加）↑ 需求层；零裸字面量阈值（GWT-ATTR-09）。
+// C5/C8 依赖经 TFunction 接缝解析器，未绑定即断言报号；本模块零自研叠加/伤害/治疗/随机。
+#include "Character/AnjiaoCharacterComponent.h"
+#include "Services/AnjiaoAttributeRules.h"
+#include "Services/AnjiaoTimeRules.h"
+
+using namespace AnjiaoPressureCfgIds;
+
+UAnjiaoCharacterComponent::UAnjiaoCharacterComponent()
+{
+	// 禁 Actor Tick 承载规则节拍（ARC-TICK D-2）；压力推进由 JOB-PRESSURE-TICK 经时钟边界驱动。
+	PrimaryComponentTick.bCanEverTick = false;
+}
+
+// ============================================================ 配置注入
+
+void UAnjiaoCharacterComponent::InitializeWithConfig(const FAnjiaoPressureCfgView& InCfg)
+{
+	Cfg = InCfg;
+	SeedPeriodDueIfEmpty();
+}
+
+void UAnjiaoCharacterComponent::SeedPeriodDueIfEmpty()
+{
+	// 新游戏起点 SimSeconds=0：各周期 next-due = Period（绝对时刻，ADR-S-0009 D-1）。
+	// 读档路径 Pressures.PeriodNextDueSimSeconds 已有值 ⇒ 不覆盖（INV-07 绝对截止时刻自然补算）。
+	if (!Cfg.bReady || Pressures.PeriodNextDueSimSeconds.Num() > 0)
+	{
+		return;
+	}
+	for (FName RowId : { PeriodVigorRegen, PeriodHungerHp, PeriodSanityDark })
+	{
+		const FAnjiaoPressureCfgRow* Row = Cfg.FindRow(RowId);
+		if (Row != nullptr && Row->Kind == EAnjiaoCfgKind::PERIOD && Row->Numer > 0)
+		{
+			Pressures.PeriodNextDueSimSeconds.Add(RowId, static_cast<int64>(Row->Numer));
+		}
+	}
+}
+
+#if WITH_DEV_AUTOMATION_TESTS
+void UAnjiaoCharacterComponent::InitializeForTest(FAnjiaoPressureCfgView&& InCfg, FAnjiaoCharacterAttributes&& InAttr, FAnjiaoPressures&& InPressures)
+{
+	Cfg = MoveTemp(InCfg);
+	Attributes = MoveTemp(InAttr);
+	Pressures = MoveTemp(InPressures);
+	LastSettledAnchorSimSeconds = -1;
+	bInBandTransaction = false;
+	TransactionFirstBands.Reset();
+	SeedPeriodDueIfEmpty();
+}
+#endif
+
+// ============================================================ 派生纯函数
+
+int32 UAnjiaoCharacterComponent::AbilityModOf(EAnjiaoAbility Attr) const
+{
+	return AnjiaoAttributeRules::AbilityModifierOf(GetAbilityScore(Attr));
+}
+
+int32 UAnjiaoCharacterComponent::CfgScalar(FName RowId) const
+{
+	const FAnjiaoPressureCfgRow* Row = Cfg.FindRow(RowId);
+	checkf(Row != nullptr, TEXT("DT_PressureCfg 缺行 %s（⛔OPEN-0008，GWT-ATTR-08 禁回退默认值）"), *RowId.ToString());
+	if (Row == nullptr) { return 0; } // FCheckScope 计数并继续：守卫只为测试捕获态安全，生产 checkf 已终止
+	return Row->Numer; // 标量载体 Denum=1（设计点①）
+}
+
+double UAnjiaoCharacterComponent::CfgRatio(FName RowId) const
+{
+	const FAnjiaoPressureCfgRow* Row = Cfg.FindRow(RowId);
+	checkf(Row != nullptr, TEXT("DT_PressureCfg 缺行 %s（⛔OPEN-0008）"), *RowId.ToString());
+	if (Row == nullptr) { return 0.0; } // 测试捕获态守卫（生产已终止）
+	checkf(Row->Denum != 0, TEXT("DT_PressureCfg 行 %s Denum=0（比率分母不得为零）"), *RowId.ToString());
+	if (Row->Denum == 0) { return 0.0; } // 测试捕获态守卫（生产已终止）
+	return static_cast<double>(Row->Numer) / static_cast<double>(Row->Denum);
+}
+
+bool UAnjiaoCharacterComponent::CfgFlag(FName RowId) const
+{
+	const FAnjiaoPressureCfgRow* Row = Cfg.FindRow(RowId);
+	checkf(Row != nullptr, TEXT("DT_PressureCfg 缺行 %s（⛔OPEN-0008）"), *RowId.ToString());
+	if (Row == nullptr) { return false; } // 测试捕获态守卫（生产已终止）
+	return Row->Numer != 0;
+}
+
+int32 UAnjiaoCharacterComponent::PressureCapOf(EAnjiaoPressureId Pressure) const
+{
+	// ↑ INT-HUNGER/INT-VIGOR：100 + CON 调整值×5；↑ INT-SANITY：100 + INT 调整值×5。
+	// base（100）与 per-mod（5）读 CAP/MULT 行（⛔OPEN-0008），不在代码裸写。
+	FName BaseRow;
+	EAnjiaoAbility ModAttr;
+	switch (Pressure)
+	{
+	case EAnjiaoPressureId::HUNGER: BaseRow = CapHungerBase; ModAttr = EAnjiaoAbility::CON; break;
+	case EAnjiaoPressureId::VIGOR:  BaseRow = CapVigorBase;  ModAttr = EAnjiaoAbility::CON; break;
+	case EAnjiaoPressureId::SANITY: BaseRow = CapSanityBase; ModAttr = EAnjiaoAbility::INT; break;
+	default: checkf(false, TEXT("PressureCapOf: 非法压力 ID")); return 0;
+	}
+	const int32 Base = CfgScalar(BaseRow);
+	const int32 PerMod = CfgScalar(MultCapPerMod);
+	return Base + AbilityModOf(ModAttr) * PerMod;
+}
+
+EAnjiaoPressureBand UAnjiaoCharacterComponent::BandOf(EAnjiaoPressureId Pressure, int32 Value) const
+{
+	const TArray<FAnjiaoPressureCfgRow>* Bands = Cfg.FindBandRows(Pressure);
+	checkf(Bands != nullptr && Bands->Num() > 0,
+		TEXT("DT_PressureCfg 缺压力 %d 的 BAND_EDGE 行（⛔OPEN-0008，GWT-ATTR-08 禁默认最高档）"), static_cast<int32>(Pressure));
+	if (Bands == nullptr || Bands->Num() == 0) { return EAnjiaoPressureBand::HUNGER_SATED; } // 测试捕获态守卫（生产已终止）
+	// 档边界行覆盖整个值域、互斥完备（41 §1）；值落 [Lower,Upper] 即该档。开闭语义由行表达（↑ 需求层）。
+	for (const FAnjiaoPressureCfgRow& Row : *Bands)
+	{
+		if (Value >= Row.Lower && Value <= Row.Upper)
+		{
+			return Row.Band;
+		}
+	}
+	checkf(false, TEXT("压力 %d 值 %d 未落任何 BAND_EDGE 区间（配置不完备，⛔OPEN-0008）"), static_cast<int32>(Pressure), Value);
+	return EAnjiaoPressureBand::HUNGER_SATED;
+}
+
+int32 UAnjiaoCharacterComponent::ComputeSanityNet() const
+{
+	// ↑ FORM-STACK-01 第①条 / INT-SANITY-POOL：池内取绝对值最高的一条（带符号）、池间相加。
+	// 事实源 = 贡献列表（GWT-ATTR-06：撤销后由剩余列表重算，不是加减固定数）。
+	TMap<EAnjiaoSanityPool, int32> PoolBest;
+	for (const FAnjiaoSanityContribution& C : Pressures.SanityContributions)
+	{
+		const int32* Cur = PoolBest.Find(C.Pool);
+		if (Cur == nullptr || FMath::Abs(C.Value) > FMath::Abs(*Cur))
+		{
+			PoolBest.Add(C.Pool, C.Value);
+		}
+	}
+	int32 Net = 0;
+	for (const TPair<EAnjiaoSanityPool, int32>& Pair : PoolBest)
+	{
+		Net += Pair.Value;
+	}
+	return Net;
+}
+
+EAnjiaoRegenRateTier UAnjiaoCharacterComponent::VigorRegenTier() const
+{
+	// ↑ INT-HUNGER 阈值：饥饿 >90 翻倍、<30 减半（档由 BAND_EDGE 行派生，映射结构 ↑ 需求层）。
+	const int32 Hunger = Pressures.CurrentValues.Contains(EAnjiaoPressureId::HUNGER)
+		? Pressures.CurrentValues[EAnjiaoPressureId::HUNGER] : 0;
+	const EAnjiaoPressureBand HB = BandOf(EAnjiaoPressureId::HUNGER, Hunger);
+	switch (HB)
+	{
+	case EAnjiaoPressureBand::HUNGER_SATED: return EAnjiaoRegenRateTier::DOUBLED;
+	case EAnjiaoPressureBand::HUNGER_VERY_LOW:
+	case EAnjiaoPressureBand::HUNGER_CRITICAL:
+	case EAnjiaoPressureBand::HUNGER_EMPTY: return EAnjiaoRegenRateTier::HALVED;
+	default: return EAnjiaoRegenRateTier::NORMAL;
+	}
+}
+
+// ============================================================ 属性面 API
+
+int32 UAnjiaoCharacterComponent::GetAbilityScore(EAnjiaoAbility Attr) const
+{
+	const int32* Base = Attributes.BaseScores.Find(Attr);
+	checkf(Base != nullptr, TEXT("API-CHR-001: 属性 %d 未初始化（BaseScores 须恰满六项）"), static_cast<int32>(Attr));
+	if (Base == nullptr) { return 0; } // 测试捕获态守卫（生产已终止）
+	if (Attributes.Modifiers.Num() == 0)
+	{
+		return *Base; // 无修改器 ⇒ 实时值 = 基础值（无需合算）
+	}
+	// ⛔ C5 API-CHT-003：多来源合算外包 MOD-CHT（FORM-STACK-01），本模块零叠加规则。
+	checkf(StackResolver.IsSet(), TEXT("API-CHR-001: 修改器非空但 API-CHT-003 合算服务未绑定（⛔ C5 接缝，禁自研叠加）"));
+	return StackResolver(Attr, *Base, Attributes.Modifiers);
+}
+
+void UAnjiaoCharacterComponent::SetBaseAbilityScore(EAnjiaoAbility Attr, int32 Score, FName Reason)
+{
+	checkf(!Reason.IsNone(), TEXT("API-CHR-003: Reason 必填（审计）"));
+	Attributes.BaseScores.Add(Attr, Score);
+	// 基础值改 → 上限派生变；档阈值是绝对值（非上限相对）⇒ 当前值不变则档不变（OPEN-0227 不自动截断）。
+}
+
+void UAnjiaoCharacterComponent::ApplyAbilityModifier(EAnjiaoAbility Attr, int32 Delta, FName SourceId, bool bRemove)
+{
+	checkf(!SourceId.IsNone(), TEXT("API-CHR-004: SourceId 必填（行 ID，禁 Actor 引用）"));
+	if (bRemove)
+	{
+		const int32 Removed = Attributes.Modifiers.RemoveAll([&](const FAnjiaoAbilityModifier& M) { return M.SourceId == SourceId; });
+		if (Removed == 0)
+		{
+			UE_LOG(LogTemp, Warning, TEXT("API-CHR-004: 撤销 SourceId=%s 不存在（记警告不报错，撤销可重放）"), *SourceId.ToString());
+		}
+		return;
+	}
+	// 幂等：同 SourceId 不产生第二条（替换既有条目）。只入列表，不判叠加（求值归 MOD-CHT）。
+	if (FAnjiaoAbilityModifier* Existing = Attributes.Modifiers.FindByPredicate([&](const FAnjiaoAbilityModifier& M) { return M.SourceId == SourceId; }))
+	{
+		Existing->Attr = Attr;
+		Existing->Delta = Delta;
+		return;
+	}
+	FAnjiaoAbilityModifier M;
+	M.Attr = Attr;
+	M.Delta = Delta;
+	M.SourceId = SourceId;
+	Attributes.Modifiers.Add(M);
+}
+
+FAnjiaoCarryCapacity UAnjiaoCharacterComponent::GetCarryCapacityKg() const
+{
+	// ↑ INT-WEIGHT-CAP：重量上限 = 力量×7.5kg，绝对上限 ×1.5（值读 CAP/MULT 行，⛔OPEN-0008）。
+	const int32 Str = GetAbilityScore(EAnjiaoAbility::STR);
+	FAnjiaoCarryCapacity Cap;
+	Cap.WeightLimitKg = static_cast<double>(Str) * CfgRatio(CapCarryPerStr);
+	Cap.AbsoluteStopKg = Cap.WeightLimitKg * CfgRatio(MultCarryStop);
+	Cap.VolumeTrack = EAnjiaoVolumeTrack::NOT_IMPLEMENTED; // 首版只重量轨（⛔OPEN-0133，不是 0）
+	return Cap;
+}
+
+FAnjiaoArmorClassInputs UAnjiaoCharacterComponent::GetArmorClassInputs() const
+{
+	// ↑ INT-AC：只出加值来源，不求和（合计归 MOD-CHT）。未登记≠0。
+	FAnjiaoArmorClassInputs In;
+	In.DexModifier = AbilityModOf(EAnjiaoAbility::DEX);
+	// ⛔ C5 装备面（MOD-ITEM）：护甲/盾来源值与「敏捷是否适用」由装备决定；C4 无装备系统 ⇒ 未登记。
+	In.bArmorRegistered = false;
+	In.bShieldRegistered = false;
+	In.bApplyDexModifier = false; // 装备类型决定（C5 接缝）
+	return In;
+}
+
+void UAnjiaoCharacterComponent::GrantDistributablePoints(int32 Delta, FName CauseId)
+{
+	checkf(Delta > 0, TEXT("API-CHR-014: Delta 须 >0（got %d）"), Delta);
+	checkf(!CauseId.IsNone(), TEXT("API-CHR-014: CauseId 须为已登记成长来源行 ID（⛔OPEN-0008 加点量走 DT_ClassCfg）"));
+	Attributes.DistributablePoints += Delta; // 唯一 writer；不自动落到属性（分配走 003）
+}
+
+double UAnjiaoCharacterComponent::ApplyGoldDelta(double Delta, FName CauseId)
+{
+	checkf(!CauseId.IsNone(), TEXT("API-CHR-015: CauseId 必填"));
+	if (CauseId.IsNone()) { return Attributes.GoldBalance; } // 测试捕获态守卫：未登记零写入（生产已终止）
+	const double NewBalance = Attributes.GoldBalance + Delta;
+	checkf(NewBalance >= 0.0, TEXT("API-CHR-015: 扣减致负（余额 %.2f + %.2f），调用方须先验余额，不静默钳 0"), Attributes.GoldBalance, Delta);
+	if (NewBalance < 0.0) { return Attributes.GoldBalance; } // 测试捕获态守卫：透支零写入、不掩盖（生产已终止）
+	Attributes.GoldBalance = NewBalance; // 唯一写入口（GWT-ECON-08）
+	return NewBalance;
+}
+
+FAnjiaoHitDieOutcome UAnjiaoCharacterComponent::SpendHitDie()
+{
+	FAnjiaoHitDieOutcome Out;
+	// ⛔ C8 API-CLS-001：HD 总数 = 等级（现算，不落盘）。
+	checkf(LevelResolver.IsSet(), TEXT("API-CHR-016: 等级解析器未绑定（⛔ C8 API-CLS-001 接缝）"));
+	const int32 Level = LevelResolver();
+	const int32 Remaining = Level - Attributes.HitDiceSpent;
+	if (Remaining <= 0)
+	{
+		Out.bSpent = false;
+		Out.HitDiceRemaining = Remaining;
+		Out.HpRestored = 0;
+		return Out; // 不足 → 失败 + 零副作用
+	}
+	// ⛔ C8 API-CLS-003：每级固定值（不掷骰）；缺行断言报 OPEN-0008。
+	checkf(HitDieFixedResolver.IsSet(), TEXT("API-CHR-016: 每级固定值解析器未绑定（⛔OPEN-0008，DT_ClassCfg 行缺失禁回退）"));
+	const int32 Fixed = HitDieFixedResolver();
+	const int32 Restored = Fixed + AbilityModOf(EAnjiaoAbility::CON);
+
+	Attributes.HitDiceSpent += 1; // 唯一写入口
+	Out.bSpent = true;
+	Out.HitDiceRemaining = Level - Attributes.HitDiceSpent;
+	Out.HpRestored = Restored;
+	// ⛔ C5 API-CHT-005：治疗侧投递（不经伤害管线）。未绑定则只记账不投递（C4 接缝，C5 接线）。
+	if (HealSink.IsSet())
+	{
+		HealSink(Restored);
+	}
+	return Out;
+}
+
+void UAnjiaoCharacterComponent::ResetHitDice()
+{
+	Attributes.HitDiceSpent = 0; // 幂等（长休回满）
+}
+
+// ============================================================ 三大压力面 API
+
+FAnjiaoPressureReadout UAnjiaoCharacterComponent::GetPressureReadout(EAnjiaoPressureId PressureId) const
+{
+	const int32* Cur = Pressures.CurrentValues.Find(PressureId);
+	checkf(Cur != nullptr, TEXT("API-CHR-006: 压力 %d 未初始化"), static_cast<int32>(PressureId));
+	if (Cur == nullptr) { FAnjiaoPressureReadout R0; R0.Pressure = PressureId; return R0; } // 测试捕获态守卫（生产已终止）
+	checkf(*Cur >= 0, TEXT("API-CHR-006: 压力 %d 当前值 %d <0（数据错误，不自动钳制）"), static_cast<int32>(PressureId), *Cur);
+	// OPEN-0227 ✅：上限下调时当前值可暂超上限，下次结算钳回 ⇒ 此处不钳上界、不报错（读档校验同口径）。
+	FAnjiaoPressureReadout R;
+	R.Pressure = PressureId;
+	R.CurrentValue = *Cur;
+	R.Cap = PressureCapOf(PressureId);
+	R.Band = BandOf(PressureId, *Cur);
+	return R;
+}
+
+FAnjiaoPressureEffects UAnjiaoCharacterComponent::GetPressureEffects() const
+{
+	// 全工程唯一压力闸门出口（ADR-S-0009 D-2）。位含义 ↑ INT-HUNGER/VIGOR/SANITY；档由行派生，映射结构 ↑ 需求层。
+	const int32 Hunger = Pressures.CurrentValues.Contains(EAnjiaoPressureId::HUNGER) ? Pressures.CurrentValues[EAnjiaoPressureId::HUNGER] : 0;
+	const int32 Vigor = Pressures.CurrentValues.Contains(EAnjiaoPressureId::VIGOR) ? Pressures.CurrentValues[EAnjiaoPressureId::VIGOR] : 0;
+	const int32 Sanity = Pressures.CurrentValues.Contains(EAnjiaoPressureId::SANITY) ? Pressures.CurrentValues[EAnjiaoPressureId::SANITY] : 0;
+	const EAnjiaoPressureBand HB = BandOf(EAnjiaoPressureId::HUNGER, Hunger);
+	const EAnjiaoPressureBand VB = BandOf(EAnjiaoPressureId::VIGOR, Vigor);
+	const EAnjiaoPressureBand SB = BandOf(EAnjiaoPressureId::SANITY, Sanity);
+
+	FAnjiaoPressureEffects E;
+
+	// 环位恢复阻断：饥饿 <50（LOW 及以下）全阻；理智 <80（STRAINED）阻偏高、<20（UNNERVED 及以下）全阻。取最严。
+	EAnjiaoRingBlockTier Block = EAnjiaoRingBlockTier::NONE;
+	if (HB == EAnjiaoPressureBand::HUNGER_LOW || HB == EAnjiaoPressureBand::HUNGER_VERY_LOW
+		|| HB == EAnjiaoPressureBand::HUNGER_CRITICAL || HB == EAnjiaoPressureBand::HUNGER_EMPTY)
+	{
+		Block = EAnjiaoRingBlockTier::ALL;
+	}
+	if (SB == EAnjiaoPressureBand::SANITY_UNNERVED || SB == EAnjiaoPressureBand::SANITY_FRAGILE || SB == EAnjiaoPressureBand::SANITY_BROKEN)
+	{
+		Block = EAnjiaoRingBlockTier::ALL;
+	}
+	else if (SB == EAnjiaoPressureBand::SANITY_STRAINED && Block == EAnjiaoRingBlockTier::NONE)
+	{
+		Block = EAnjiaoRingBlockTier::HIGH_ONLY;
+	}
+	E.RingRecoveryBlock = Block;
+
+	E.VigorRegenRate = VigorRegenTier();
+	// 饥饿 <15（CRITICAL 及以下）连锁降理智（FLAG 行守卫）。
+	E.bSanityDecayFromHunger = (HB == EAnjiaoPressureBand::HUNGER_CRITICAL || HB == EAnjiaoPressureBand::HUNGER_EMPTY) && CfgFlag(FlagSanityDecay);
+	E.bHpDrainAtZero = (HB == EAnjiaoPressureBand::HUNGER_EMPTY);
+	E.bCastingAllowed = (SB != EAnjiaoPressureBand::SANITY_BROKEN); // 理智 <10 无法施法（含戏法）
+	E.bBuildAllowed = (VB != EAnjiaoPressureBand::VIGOR_EXHAUSTED); // 体力=0 阻断建造
+	E.bActionsAtDisadvantage = (VB == EAnjiaoPressureBand::VIGOR_EXHAUSTED); // 体力=0 动作强制劣势
+	E.bMoveSpeedUnaffected = true; // 移动不受体力影响（↑ INT-VIGOR）
+	return E;
+}
+
+int64 UAnjiaoCharacterComponent::CurrentSimSeconds() const
+{
+	return SimSecondsResolver.IsSet() ? SimSecondsResolver() : 0;
+}
+
+void UAnjiaoCharacterComponent::MaybeEmitBandChange(EAnjiaoPressureId Pressure, EAnjiaoPressureBand PrevBand)
+{
+	const int32 Cur = Pressures.CurrentValues.Contains(Pressure) ? Pressures.CurrentValues[Pressure] : 0;
+	const EAnjiaoPressureBand NewBand = BandOf(Pressure, Cur);
+	if (NewBand == PrevBand)
+	{
+		return; // 档未变不发（只发沿）
+	}
+	if (bInBandTransaction)
+	{
+		return; // 事务内延迟到 Flush（首末档比较，设计点③）
+	}
+	FAnjiaoPressureBandChangedEvent Evt;
+	Evt.Pressure = Pressure;
+	Evt.PrevBand = PrevBand;
+	Evt.NewBand = NewBand;
+	Evt.AtSimSeconds = CurrentSimSeconds();
+	BandChangedSubscribers.Broadcast(Evt);
+}
+
+int32 UAnjiaoCharacterComponent::ApplyHungerDelta(int32 Delta, FName CauseId)
+{
+	checkf(!CauseId.IsNone(), TEXT("API-CHR-008: CauseId 必填（无法解释的掉值=玩家看不懂的扣减）"));
+	const EAnjiaoPressureBand Prev = BandOf(EAnjiaoPressureId::HUNGER, Pressures.CurrentValues[EAnjiaoPressureId::HUNGER]);
+	const int32 Cap = PressureCapOf(EAnjiaoPressureId::HUNGER);
+	int32 Cur = Pressures.CurrentValues[EAnjiaoPressureId::HUNGER] + Delta;
+	Cur = FMath::Clamp(Cur, 0, Cap); // 唯一允许的钳制（值域本身定死；OPEN-0227 上限下调越界不在此截断）
+	Pressures.CurrentValues.Add(EAnjiaoPressureId::HUNGER, Cur);
+	MaybeEmitBandChange(EAnjiaoPressureId::HUNGER, Prev);
+	return Cur;
+}
+
+int32 UAnjiaoCharacterComponent::SpendVigor(int32 Delta, FName CauseId)
+{
+	checkf(Delta > 0, TEXT("API-CHR-009: Delta 须 >0（got %d；恢复不经函数，由 JOB 驱动）"), Delta);
+	checkf(!CauseId.IsNone(), TEXT("API-CHR-009: CauseId 必填"));
+	const EAnjiaoPressureBand Prev = BandOf(EAnjiaoPressureId::VIGOR, Pressures.CurrentValues[EAnjiaoPressureId::VIGOR]);
+	const int32 Cap = PressureCapOf(EAnjiaoPressureId::VIGOR);
+	int32 Cur = Pressures.CurrentValues[EAnjiaoPressureId::VIGOR] - Delta;
+	Cur = FMath::Clamp(Cur, 0, Cap);
+	Pressures.CurrentValues.Add(EAnjiaoPressureId::VIGOR, Cur);
+	MaybeEmitBandChange(EAnjiaoPressureId::VIGOR, Prev);
+	return Cur;
+}
+
+void UAnjiaoCharacterComponent::ApplySanityChange(int32 Net)
+{
+	// 净变化由调用方给定（周期 tick = 列表重算净值；INSTANT = 贡献项自身值）。
+	// 恢复受日增封顶（INV-05），扣除不受限。SUSTAINED 入列表本身不改值（32「只入列表，绝不直接改理智值」）。
+	const EAnjiaoPressureBand Prev = BandOf(EAnjiaoPressureId::SANITY, Pressures.CurrentValues[EAnjiaoPressureId::SANITY]);
+	const int32 Cap = PressureCapOf(EAnjiaoPressureId::SANITY);
+	int32 Cur = Pressures.CurrentValues[EAnjiaoPressureId::SANITY];
+
+	if (Net > 0)
+	{
+		const int32 DailyCap = CfgScalar(CapSanityDaily);
+		const int32 Remaining = FMath::Max(0, DailyCap - Pressures.RegainUsedThisDay);
+		const int32 Applied = FMath::Min(Net, Remaining);
+		Cur += Applied;
+		Pressures.RegainUsedThisDay += Applied;
+	}
+	else if (Net < 0)
+	{
+		Cur += Net; // 扣除不受封顶
+	}
+	Cur = FMath::Clamp(Cur, 0, Cap);
+	Pressures.CurrentValues.Add(EAnjiaoPressureId::SANITY, Cur);
+	MaybeEmitBandChange(EAnjiaoPressureId::SANITY, Prev);
+}
+
+void UAnjiaoCharacterComponent::AddSanityContribution(const FAnjiaoSanityContribution& Contribution)
+{
+	checkf(!Contribution.SourceId.IsNone(), TEXT("API-CHR-010: SourceId 必填（全局唯一身份）"));
+	// Mode 一致性：同 SourceId 的 Mode 不一致 → 断言（两系统抢同一身份）。
+	if (const FAnjiaoSanityContribution* Existing = Pressures.SanityContributions.FindByPredicate(
+		[&](const FAnjiaoSanityContribution& C) { return C.SourceId == Contribution.SourceId; }))
+	{
+		checkf(Existing->Mode == Contribution.Mode, TEXT("API-CHR-010: SourceId=%s 的 Mode 不一致"), *Contribution.SourceId.ToString());
+		if (Existing->Mode != Contribution.Mode) { return; } // 测试捕获态守卫：身份冲突零写入（生产已终止）
+	}
+
+	if (Contribution.Mode == EAnjiaoContributionMode::INSTANT)
+	{
+		// 受击类：入池即应用并出列表（41 Row 1）——应用贡献项自身值一次，不持久、不重算 SUSTAINED 池
+		// （避免与周期 dark tick 双算）。战斗池多条 INSTANT 按到达顺序逐条入账。
+		ApplySanityChange(Contribution.Value);
+		return;
+	}
+	// SUSTAINED：幂等（同 SourceId 替换不重复登记），只入列表绝不直接改理智值（32）；
+	// 净值由 JOB-PRESSURE-TICK 的 dark 周期按「池内取最高、池间相加」重算并应用。
+	Pressures.SanityContributions.RemoveAll([&](const FAnjiaoSanityContribution& C) { return C.SourceId == Contribution.SourceId; });
+	Pressures.SanityContributions.Add(Contribution);
+}
+
+int32 UAnjiaoCharacterComponent::RevokeSanityContributions(FName SourceId)
+{
+	// 只撤列表项，不直接改理智值（32）；净值变化在下一个 dark 周期由剩余列表重算（GWT-ATTR-06）。
+	const int32 Removed = Pressures.SanityContributions.RemoveAll([&](const FAnjiaoSanityContribution& C) { return C.SourceId == SourceId; });
+	return Removed; // 幂等：重复撤销返回 0 不报错
+}
+
+void UAnjiaoCharacterComponent::DailySettlement(int64 AnchorSimSeconds)
+{
+	// 幂等键 = AnchorSimSeconds（不用布尔位，读档可靠）。
+	if (AnchorSimSeconds <= LastSettledAnchorSimSeconds)
+	{
+		return;
+	}
+	// 补算周期规则到当期（与快进同链；幂等，next-due 已过则 n=0）。
+	AdvancePressuresTo(AnchorSimSeconds);
+
+	// 扣当日代谢（↑ INT-HUNGER-RATE：40 + CON×2，单日封顶 80；base/per-mod/cap 读行）。
+	// 长休倍率（×0.5）归 SEQ-REST（C5+），本步按正常代谢；均摊一日一次结算，不另设每秒扣减（避免 I-9 双算）。
+	const int32 MetaBase = CfgScalar(CapHungerMetaBase);
+	const int32 MetaPerMod = CfgScalar(MultHungerMetaPerMod);
+	const int32 DailyCap = CfgScalar(CapHungerDaily);
+	const int32 Metabolism = FMath::Min(MetaBase + AbilityModOf(EAnjiaoAbility::CON) * MetaPerMod, DailyCap);
+	ApplyHungerDelta(-Metabolism, FName(TEXT("API-CHR-DAILY")));
+
+	// 理智日增封顶当期已用量清零（↑ INV-05），记所属日序。
+	Pressures.RegainUsedThisDay = 0;
+	Pressures.RegainCountedDayIndex = AnjiaoTimeRules::DayIndexOf(AnchorSimSeconds);
+
+	LastSettledAnchorSimSeconds = AnchorSimSeconds;
+}
+
+// ============================================================ JOB-PRESSURE-TICK 执行体
+
+void UAnjiaoCharacterComponent::ApplyVigorRegenTick()
+{
+	// 定点累加（ADR-S-0009 D-5，OPEN-0223 ✅ ACCUMULATE）：分子 = (RATE 基值 + CON 调整值) × 速率档倍率。
+	const FAnjiaoPressureCfgRow* Rate = Cfg.FindRow(RateVigorRegen);
+	checkf(Rate != nullptr, TEXT("DT_PressureCfg 缺 PRS-RATE-VIGOR-REGEN 行（⛔OPEN-0223，GWT-ATTR-08）"));
+	if (Rate == nullptr) { return; } // 测试捕获态守卫（生产已终止）
+	checkf(Rate->Denum != 0, TEXT("PRS-RATE-VIGOR-REGEN Denum=0"));
+	if (Rate->Denum == 0) { return; } // 测试捕获态守卫（生产已终止）
+	const int32 BaseNum = Rate->Numer + AbilityModOf(EAnjiaoAbility::CON);
+
+	// 速率档倍率（DOUBLED/HALVED/NORMAL）读 MULT 行（分子/分母）。
+	int32 MultNum = 1, MultDen = 1;
+	const EAnjiaoRegenRateTier Tier = VigorRegenTier();
+	if (Tier == EAnjiaoRegenRateTier::DOUBLED)
+	{
+		const FAnjiaoPressureCfgRow* M = Cfg.FindRow(MultVigorDoubled);
+		checkf(M != nullptr, TEXT("缺 PRS-MULT-VIGOR-DOUBLED 行（⛔OPEN-0008）"));
+		if (M != nullptr) { MultNum = M->Numer; MultDen = M->Denum; } // 测试捕获态守卫（生产已终止）
+	}
+	else if (Tier == EAnjiaoRegenRateTier::HALVED)
+	{
+		const FAnjiaoPressureCfgRow* M = Cfg.FindRow(MultVigorHalved);
+		checkf(M != nullptr, TEXT("缺 PRS-MULT-VIGOR-HALVED 行（⛔OPEN-0008）"));
+		if (M != nullptr) { MultNum = M->Numer; MultDen = M->Denum; } // 测试捕获态守卫（生产已终止）
+	}
+	else if (Tier == EAnjiaoRegenRateTier::STOPPED)
+	{
+		return; // 全阻：不恢复
+	}
+
+	const int32 Cap = PressureCapOf(EAnjiaoPressureId::VIGOR);
+	int32 Cur = Pressures.CurrentValues[EAnjiaoPressureId::VIGOR];
+	if (Cur >= Cap)
+	{
+		return; // 满值停止恢复（41 SM-VIGOR）
+	}
+
+	const int32 Numer = BaseNum * MultNum;
+	const int32 Denum = Rate->Denum * MultDen;
+	int32 Acc = Pressures.RegenAccumulators.Contains(EAnjiaoPressureId::VIGOR) ? Pressures.RegenAccumulators[EAnjiaoPressureId::VIGOR] : 0;
+
+	if (Rate->RoundingMode == EAnjiaoRoundingMode::ACCUMULATE)
+	{
+		Acc += Numer;
+		const int32 Carry = Acc / Denum; // 分子非负 ⇒ 截断即 floor
+		Acc %= Denum;
+		Cur = FMath::Clamp(Cur + Carry, 0, Cap);
+	}
+	else if (Rate->RoundingMode == EAnjiaoRoundingMode::FLOOR)
+	{
+		Cur = FMath::Clamp(Cur + Numer / Denum, 0, Cap);
+	}
+	else // CEIL
+	{
+		Cur = FMath::Clamp(Cur + (Numer + Denum - 1) / Denum, 0, Cap);
+	}
+	Pressures.CurrentValues.Add(EAnjiaoPressureId::VIGOR, Cur);
+	Pressures.RegenAccumulators.Add(EAnjiaoPressureId::VIGOR, Acc);
+}
+
+void UAnjiaoCharacterComponent::SettlePeriodicRule(FName RowId, int64 SimSeconds)
+{
+	const FAnjiaoPressureCfgRow* Row = Cfg.FindRow(RowId);
+	if (Row == nullptr || Row->Kind != EAnjiaoCfgKind::PERIOD)
+	{
+		return; // 缺行由启动断言负责；此处防御
+	}
+	const int64 Period = Row->Numer; // PERIOD 载体（Denum=1，设计点①）
+	if (Period <= 0)
+	{
+		return;
+	}
+	int64* NextDue = Pressures.PeriodNextDueSimSeconds.Find(RowId);
+	if (NextDue == nullptr)
+	{
+		Pressures.PeriodNextDueSimSeconds.Add(RowId, SimSeconds + Period);
+		return;
+	}
+	if (SimSeconds < *NextDue)
+	{
+		return;
+	}
+	// n = floor((now − nextdue)/Period) + 1（批量补算，ADR-S-0009 D-1；边界分段后通常 n=1）。
+	const int64 N = (SimSeconds - *NextDue) / Period + 1;
+
+	if (RowId == PeriodVigorRegen)
+	{
+		const EAnjiaoPressureBand Prev = BandOf(EAnjiaoPressureId::VIGOR, Pressures.CurrentValues[EAnjiaoPressureId::VIGOR]);
+		for (int64 i = 0; i < N; ++i)
+		{
+			ApplyVigorRegenTick();
+		}
+		MaybeEmitBandChange(EAnjiaoPressureId::VIGOR, Prev);
+	}
+	else if (RowId == PeriodHungerHp)
+	{
+		// 饥饿归零档：只转投 API-CHT-DAMAGE（本机不扣 HP，INV-02）；类型 INTERNAL_FAILURE（OPEN-0228 ✅）。
+		if (BandOf(EAnjiaoPressureId::HUNGER, Pressures.CurrentValues[EAnjiaoPressureId::HUNGER]) == EAnjiaoPressureBand::HUNGER_EMPTY)
+		{
+			const int32 Amt = CfgScalar(CapHungerHpAmt);
+			// ⛔ C5 API-CHT-DAMAGE：未绑定则只出位不扣血（C4 接缝，GWT-CHT-09 在 C5 侧）。
+			if (DamageSink.IsSet())
+			{
+				DamageSink(Amt * static_cast<int32>(N));
+			}
+		}
+	}
+	else if (RowId == PeriodSanityDark)
+	{
+		// 黑暗扣理智：环境池 SUSTAINED 项照常重算并扣（条件由 MOD-ECO 经 010 投递，本机不判环境）。
+		for (int64 i = 0; i < N; ++i)
+		{
+			ApplySanityChange(ComputeSanityNet());
+		}
+	}
+	// PRS-PERIOD-HUNGER-METABOLISM 的均摊扣值由 API-CHR-DAILY 在日锚点一日一次结算（避免 I-9 双算），此处不另扣。
+
+	*NextDue += N * Period;
+}
+
+void UAnjiaoCharacterComponent::AdvancePressuresTo(int64 SimSeconds)
+{
+	if (!Cfg.bReady)
+	{
+		return; // 配置未就绪（启动断言已报号）；防御
+	}
+	// 固定顺序（确定性，ARC-TICK D-4）：体力恢复 → 归零扣血 → 黑暗扣理智。
+	SettlePeriodicRule(PeriodVigorRegen, SimSeconds);
+	SettlePeriodicRule(PeriodHungerHp, SimSeconds);
+	SettlePeriodicRule(PeriodSanityDark, SimSeconds);
+}
+
+int64 UAnjiaoCharacterComponent::GetNextPressureDue() const
+{
+	int64 Earliest = MAX_int64;
+	for (const TPair<FName, int64>& Pair : Pressures.PeriodNextDueSimSeconds)
+	{
+		Earliest = FMath::Min(Earliest, Pair.Value);
+	}
+	return Earliest;
+}
+
+void UAnjiaoCharacterComponent::BeginBandTransaction()
+{
+	bInBandTransaction = true;
+	TransactionFirstBands.Reset();
+	for (EAnjiaoPressureId P : { EAnjiaoPressureId::HUNGER, EAnjiaoPressureId::VIGOR, EAnjiaoPressureId::SANITY })
+	{
+		if (Pressures.CurrentValues.Contains(P))
+		{
+			TransactionFirstBands.Add(P, BandOf(P, Pressures.CurrentValues[P]));
+		}
+	}
+}
+
+void UAnjiaoCharacterComponent::FlushBandEvents(int64 AtSimSeconds)
+{
+	if (!bInBandTransaction)
+	{
+		return;
+	}
+	// 首末档比较：跨多档只发最终沿一次（41 禁区② / 32 §3 纪律③，设计点③）。
+	for (EAnjiaoPressureId P : { EAnjiaoPressureId::HUNGER, EAnjiaoPressureId::VIGOR, EAnjiaoPressureId::SANITY })
+	{
+		const EAnjiaoPressureBand* First = TransactionFirstBands.Find(P);
+		if (First == nullptr || !Pressures.CurrentValues.Contains(P))
+		{
+			continue;
+		}
+		const EAnjiaoPressureBand Last = BandOf(P, Pressures.CurrentValues[P]);
+		if (Last != *First)
+		{
+			FAnjiaoPressureBandChangedEvent Evt;
+			Evt.Pressure = P;
+			Evt.PrevBand = *First;
+			Evt.NewBand = Last;
+			Evt.AtSimSeconds = AtSimSeconds;
+			BandChangedSubscribers.Broadcast(Evt);
+		}
+	}
+	bInBandTransaction = false;
+	TransactionFirstBands.Reset();
+}

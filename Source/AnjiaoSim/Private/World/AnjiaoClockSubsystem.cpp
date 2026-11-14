@@ -309,18 +309,30 @@ void UAnjiaoClockSubsystem::AdvanceBySimSeconds(int64 DeltaSimSeconds)
 void UAnjiaoClockSubsystem::AdvanceTo(int64 TargetSimSeconds)
 {
 	// 逐边界补齐（ARC-TICK D-4/D-6）：正常推进与快进同一条链，每补一个边界就跑一次对应结算。
-	// 边界集 = 相位边界 ∪ 日结算锚点 ∪ 最近到期时刻（到期项也按绝对时刻参与排序，
-	// 保证 GWT-TICK-04 的「各到期项结算结果」在快进与逐帧推进下逐项相等）。
+	// 边界集 = 相位边界 ∪ 日结算锚点 ∪ 最近到期时刻 ∪ 压力周期 next-due（C4 MOD-CHR provider）。
+	// 压力边界参与排序保证 GWT-ATTR-05：每段内饥饿档恒定 ⇒ 体力恢复倍率恒定 ⇒ 批量补算与逐帧逐项相等。
 	// 同一刻相位与日账重合时（首版 06:00）先发相位、后发日账（D-4）；日界 00:00 不发事件。
+	// 首末沿事务（设计点③）：整段 AdvanceTo 只发「首档→末档」一条沿，快进睡一觉不产生十条理智事件。
+	const bool bPressureBound = PressureProvider.IsBound();
+	if (bPressureBound)
+	{
+		PressureProvider.BeginTransaction();
+	}
 	while (Clock.SimSeconds < TargetSimSeconds)
 	{
 		const int64 NextPhase = NextPhaseBoundaryAfter(Clock.SimSeconds);
 		const int64 NextAnchor = NextDailyAnchorAfter(Clock.SimSeconds);
 		const int64 NextExpiry = NextExpiryDeadline();
-		const int64 Next = FMath::Min(FMath::Min(TargetSimSeconds, NextPhase), FMath::Min(NextAnchor, NextExpiry));
+		// 压力 next-due 单调钳制（≥ 当前 SimSeconds）：逾期项不令时钟回退，按零推进结算（同到期项手法）。
+		const int64 NextPressure = bPressureBound
+			? FMath::Max(PressureProvider.GetNextDue(), Clock.SimSeconds)
+			: MAX_int64;
+		const int64 Next = FMath::Min(FMath::Min(TargetSimSeconds, NextPhase),
+			FMath::Min(FMath::Min(NextAnchor, NextExpiry), NextPressure));
 		const bool bPhaseAtNext = (Next == NextPhase);
 		const bool bAnchorAtNext = (Next == NextAnchor);
 		const bool bExpiryAtNext = (Next == NextExpiry);
+		const bool bPressureAtNext = (Next == NextPressure);
 
 		// ★ 全工程 SimSeconds 的唯一赋值点（GWT-WRL-02：赋值点 = 1，MOD-WRL 唯一 writer）。
 		Clock.SimSeconds += (Next - Clock.SimSeconds);
@@ -338,6 +350,14 @@ void UAnjiaoClockSubsystem::AdvanceTo(int64 TargetSimSeconds)
 			// 到期边界：可能零推进（逾期项/预算未清），循环继续直到队列清完或到达 Target。
 			ScanExpiryQueue(); // JOB-EXPIRY-TICK（单帧预算 64 项，超出下一轮分摊）
 		}
+		if (bPressureAtNext)
+		{
+			PressureProvider.SettleTo(Next); // MOD-CHR 压力结算（批量补算，ADR-S-0009 D-1）
+		}
+	}
+	if (bPressureBound)
+	{
+		PressureProvider.FlushEvents(Clock.SimSeconds);
 	}
 }
 
@@ -484,7 +504,16 @@ void UAnjiaoClockSubsystem::RunDailyTick(int64 AnchorSimSeconds)
 	RunStubStep(TEXT("S2"), TEXT("API-FOOD-DAILY"));
 	RunStubStep(TEXT("S2"), TEXT("API-MGC-DAILY"));
 	RunStubStep(TEXT("S3"), TEXT("API-BLD-DAILY"));
-	RunStubStep(TEXT("S4"), TEXT("API-CHR-DAILY"));
+	// S4 = API-CHR-DAILY（C4 MOD-CHR）：pressure provider 已绑定 → 真结算（日代谢 + 理智日增封顶清零）；
+	// 未绑定（C3 单独运行/无角色）→ 仍记桩，不静默返回成功（SEQ §3）。
+	if (PressureProvider.IsBound())
+	{
+		PressureProvider.DailySettle(AnchorSimSeconds);
+	}
+	else
+	{
+		RunStubStep(TEXT("S4"), TEXT("API-CHR-DAILY"));
+	}
 	RunStubStep(TEXT("S5"), TEXT("API-ECO-DAILY"));
 	RunStubStep(TEXT("S6"), TEXT("API-BLD-DAILY-ASSESS"));
 	// S7：API-ECON-DAILY 🧊冻结停跑（收税/好感/限购/任务全面取消）——本行零代码零计数，原文留痕。
@@ -498,7 +527,7 @@ void UAnjiaoClockSubsystem::RunDailyTick(int64 AnchorSimSeconds)
 	LastSettledAnchorSimSeconds = AnchorSimSeconds;
 
 	UE_LOG(LogTemp, Log,
-		TEXT("[Anjiao] SEQ-DAILY-TICK anchor=%lld day=%d: %d stub steps unsettled (S2x2/S3/S4/S5/S6/S8); ")
+		TEXT("[Anjiao] SEQ-DAILY-TICK anchor=%lld day=%d: %d stub steps unsettled (S4 settled when pressure provider bound); ")
 		TEXT("S7 frozen (zero side effects); save request queued (C7 seam). Stubs never silently succeed (SEQ §3)."),
 		AnchorSimSeconds, NewDayIndex, UnsettledSteps.Num());
 }
@@ -591,6 +620,21 @@ void UAnjiaoClockSubsystem::RegisterExpiryHandler(EAnjiaoExpiryCategory Category
 		TEXT("[Anjiao] expiry category %d already has an authoritative handler — one category one owner ")
 		TEXT("(ARC-TICK §3.1); duplicate registration is an assembly error."), static_cast<int32>(Category));
 	ExpiryHandlers.Add(Category, Handler);
+}
+
+void UAnjiaoClockSubsystem::RegisterPressureTickProvider(FAnjiaoPressureTickProvider Provider)
+{
+	checkf(!PressureProvider.IsBound(),
+		TEXT("[Anjiao] pressure tick provider already registered — one authoritative MOD-CHR host ")
+		TEXT("(C4; duplicate registration is an assembly error / second source of truth)."));
+	checkf(Provider.IsBound(),
+		TEXT("[Anjiao] pressure tick provider must bind GetNextDue (C4 MOD-CHR)."));
+	PressureProvider = MoveTemp(Provider);
+}
+
+void UAnjiaoClockSubsystem::ClearPressureTickProvider()
+{
+	PressureProvider = FAnjiaoPressureTickProvider();
 }
 
 void UAnjiaoClockSubsystem::MaybeScanExpiry()
