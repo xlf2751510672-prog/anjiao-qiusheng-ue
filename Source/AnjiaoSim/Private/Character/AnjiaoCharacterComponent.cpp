@@ -224,10 +224,24 @@ FAnjiaoArmorClassInputs UAnjiaoCharacterComponent::GetArmorClassInputs() const
 	// ↑ INT-AC：只出加值来源，不求和（合计归 MOD-CHT）。未登记≠0。
 	FAnjiaoArmorClassInputs In;
 	In.DexModifier = AbilityModOf(EAnjiaoAbility::DEX);
-	// ⛔ C5 装备面（MOD-ITEM）：护甲/盾来源值与「敏捷是否适用」由装备决定；C4 无装备系统 ⇒ 未登记。
-	In.bArmorRegistered = false;
-	In.bShieldRegistered = false;
-	In.bApplyDexModifier = false; // 装备类型决定（C5 接缝）
+	// C6 装备面（MOD-ITEM API-ITEM-013）：护甲/盾来源值与「敏捷是否适用」经接缝取装备读数。
+	// 未绑定 = C4 行为（装备来源未登记，bArmorRegistered=false ≠ 0）。
+	if (EquipAcProvider.IsSet())
+	{
+		const FAnjiaoArmorClassInputs Equip = EquipAcProvider();
+		In.ArmorValue = Equip.ArmorValue;
+		In.bArmorRegistered = Equip.bArmorRegistered;
+		In.ShieldValue = Equip.ShieldValue;
+		In.bShieldRegistered = Equip.bShieldRegistered;
+		In.bApplyDexModifier = Equip.bApplyDexModifier;
+		In.OtherBonuses = Equip.OtherBonuses;
+	}
+	else
+	{
+		In.bArmorRegistered = false;
+		In.bShieldRegistered = false;
+		In.bApplyDexModifier = false; // 装备类型决定（C6 接缝未绑定）
+	}
 	return In;
 }
 

@@ -135,6 +135,16 @@ public:
 	/** 注册类别回调（owning 批次 B5/B8/B9/B11/B12；一类一权威，重复注册即断言）。 */
 	void RegisterExpiryHandler(EAnjiaoExpiryCategory Category, FAnjiaoExpiryHandler Handler);
 
+	/** 撤销到期项（C6 API-ITEM-018 UnbindExpiry 用；按 SeqId 移除，不存在返回 0 幂等）。 */
+	int32 RemoveExpiry(int64 SeqId);
+
+	/**
+	 * 到期事务钩子（C6 MOD-ITEM；同 C4 压力 provider 手法，时钟不含规则 I-10）。
+	 * AdvanceTo 入口 Begin、出口 Flush：快进跨多个到期时刻时负重档沿只发最终一条（GWT-ITEM-09），
+	 * 到期项本身仍逐项各发一条 EVT-ITEM-004（腐坏是玩家要逐件看见的事实）。未绑定 = C3 行为。
+	 */
+	void SetExpiryTransactionHooks(TFunction<void()> BeginFn, TFunction<void(int64)> FlushFn);
+
 	// ---- C4 压力节拍提供者（MOD-CHR 经此接入 AdvanceTo 边界集，时钟不含规则 I-10） ----
 
 	/** 注册压力 provider（UAnjiaoPressureTickService 唯一调用；重复注册即断言，防第二事实源）。 */
@@ -239,6 +249,10 @@ private:
 
 	/** C4 压力节拍提供者（MOD-CHR 注册；未绑定 = C3 行为，AdvanceTo 不含压力边界）。 */
 	FAnjiaoPressureTickProvider PressureProvider;
+
+	/** C6 到期事务钩子（MOD-ITEM 注册；未绑定 = C3 行为，AdvanceTo 不包事务）。 */
+	TFunction<void()> ExpiryBeginTransaction;
+	TFunction<void(int64)> ExpiryFlushEvents;
 
 	/** 订阅方（C3 尚无其他模块；owning 批次经此订阅，不另造事件总线）。 */
 	FAnjiaoDayAdvancedSignature DayAdvancedSubscribers;

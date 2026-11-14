@@ -8,6 +8,7 @@
 #include "Character/AnjiaoPressureTickService.h"
 #include "Combat/AnjiaoCombatSubsystem.h"
 #include "Combat/AnjiaoDiceService.h"
+#include "Item/AnjiaoItemSubsystem.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 
@@ -64,7 +65,10 @@ void AnjiaoAssemblyRoot::AssembleWorld(UWorld* World)
 	//    绑定 id = "CombatDice"（共享指针，宿主 UAnjiaoCombatSubsystem 持 TSharedRef）+ "CombatService"。
 	//    LoadCombatConfig 在 SEQ-BOOT 显式调用（同 C3/C4）；缺 CRIT-* 行启动断言报 OPEN-0008（GWT-CHT-07）。
 	//    叠加统一服务 API-CHT-003 是静态纯函数（AnjiaoStackRules），不经注册表（编译期供给，同 API-WRL-012）。
-	// ⛔ 接缝 C6（MOD-ITEM）：容器/发号器服务 → ANJIAO_BIND_API_WORLD(...)
+	// ✅ C6（MOD-ITEM）已兑现：容器/堆叠/重量轨/耐久两层 + 实例发号器（API-ITEM-001~020）。
+	//    绑定 id = "ItemService"；宿主 World 级 UWorldSubsystem（物品宿主是容器不是持物者，D-7）。
+	//    LoadItemConfig 在 SEQ-BOOT 显式调用（同 C3/C4/C5）；四组空列接缝被请求时断言报号（GWT-ITEM-07）。
+	//    角色登记（RegisterCharacter）归创建链 B15；C6 测试夹具直注。上游接缝：API-CHR-005/001/004 + 时钟。
 	// ⛔ 接缝 C8（MOD-INP/MOD-CLS）：门控与成长 → ANJIAO_BIND_API_WORLD(...)
 	// ⛔ 接缝 C9（MOD-BLD/MOD-FOOD）：设施调度/食谱腐坏 → ANJIAO_BIND_API_WORLD(...)
 	// ⛔ 接缝 C10（MOD-ECO/MOD-MGC）：生态结算/法术增益位 → ANJIAO_BIND_API_WORLD(...)
@@ -87,8 +91,21 @@ void AnjiaoAssemblyRoot::AssembleWorld(UWorld* World)
 	ANJIAO_BIND_API_WORLD(FName(TEXT("CombatDice")), Combat->GetDiceService()); // 非 UObject 共享指针（ARC-RNG 1.1）
 	ANJIAO_BIND_API_WORLD(FName(TEXT("CombatService")), Combat);
 
+	UAnjiaoItemSubsystem* Item = World->GetSubsystem<UAnjiaoItemSubsystem>();
+	checkf(Item, TEXT("[Anjiao] AssembleWorld: UAnjiaoItemSubsystem missing — host whitelist broken (D-1)."));
+	// 时钟/内容是进程级宿主（AssembleProcess 已绑）；经 GameInstance 取，不依赖 AssembleProcess 局部变量。
+	UGameInstance* GI = World->GetGameInstance();
+	checkf(GI, TEXT("[Anjiao] AssembleWorld: GameInstance missing — process scope not assembled (D-2)."));
+	if (GI != nullptr)
+	{
+		Item->SetClock(GI->GetSubsystem<UAnjiaoClockSubsystem>()); // 到期队列投递/撤销 + DeadlineOf（C3）。
+		Item->SetContentApi(GI->GetSubsystem<UAnjiaoContentSubsystem>()); // 内容快照只读口（C2）。
+	}
+	Item->LoadItemConfig(); // SEQ-BOOT：物品配置一次成型；四组空列接缝被请求时断言报号（GWT-ITEM-07）。
+	ANJIAO_BIND_API_WORLD(FName(TEXT("ItemService")), Item);
+
 	UE_LOG(LogTemp, Log,
-		TEXT("[Anjiao] Assembly root (world '%s'): 4 API services bound (WorldIndex C3, CharacterPressure C4, CombatDice+CombatService C5); C6~C11 seams remain at this single site (D-7)."),
+		TEXT("[Anjiao] Assembly root (world '%s'): 5 API services bound (WorldIndex C3, CharacterPressure C4, CombatDice+CombatService C5, ItemService C6); C8~C11 seams remain at this single site (D-7)."),
 		*GetNameSafe(World));
 }
 

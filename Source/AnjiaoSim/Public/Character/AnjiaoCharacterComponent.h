@@ -82,6 +82,8 @@ public:
 	void SetHitDieFixedResolver(TFunction<int32()> Fn) { HitDieFixedResolver = MoveTemp(Fn); }
 	/** 时钟读数接缝（C4 内部）：即时写入口发沿时取当前绝对 SimSeconds 盖戳（载荷带绝对时刻，32 §3）。 */
 	void SetSimSecondsResolver(TFunction<int64()> Fn) { SimSecondsResolver = MoveTemp(Fn); }
+	/** ⛔ C6 装备面（MOD-ITEM API-ITEM-013）：护甲/盾 AC 来源 + 敏捷适用位。未绑定 = C4 行为（装备来源未登记）。 */
+	void SetEquipAcProvider(TFunction<FAnjiaoArmorClassInputs()> Fn) { EquipAcProvider = MoveTemp(Fn); }
 
 #if WITH_DEV_AUTOMATION_TESTS
 	/**
@@ -147,4 +149,5 @@ private:
 	TFunction<int32()> LevelResolver;
 	TFunction<int32()> HitDieFixedResolver;
 	TFunction<int64()> SimSecondsResolver;
+	TFunction<FAnjiaoArmorClassInputs()> EquipAcProvider;
 };

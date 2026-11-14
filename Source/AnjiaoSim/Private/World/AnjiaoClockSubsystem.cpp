@@ -318,6 +318,12 @@ void UAnjiaoClockSubsystem::AdvanceTo(int64 TargetSimSeconds)
 	{
 		PressureProvider.BeginTransaction();
 	}
+	// C6 到期事务括号（MOD-ITEM 负重档沿：快进只发最终一条，GWT-ITEM-09；到期项仍逐项各发）。
+	const bool bExpiryHookBound = ExpiryBeginTransaction.IsSet() && ExpiryFlushEvents.IsSet();
+	if (bExpiryHookBound)
+	{
+		ExpiryBeginTransaction();
+	}
 	while (Clock.SimSeconds < TargetSimSeconds)
 	{
 		const int64 NextPhase = NextPhaseBoundaryAfter(Clock.SimSeconds);
@@ -358,6 +364,10 @@ void UAnjiaoClockSubsystem::AdvanceTo(int64 TargetSimSeconds)
 	if (bPressureBound)
 	{
 		PressureProvider.FlushEvents(Clock.SimSeconds);
+	}
+	if (bExpiryHookBound)
+	{
+		ExpiryFlushEvents(Clock.SimSeconds);
 	}
 }
 
@@ -620,6 +630,18 @@ void UAnjiaoClockSubsystem::RegisterExpiryHandler(EAnjiaoExpiryCategory Category
 		TEXT("[Anjiao] expiry category %d already has an authoritative handler — one category one owner ")
 		TEXT("(ARC-TICK §3.1); duplicate registration is an assembly error."), static_cast<int32>(Category));
 	ExpiryHandlers.Add(Category, Handler);
+}
+
+int32 UAnjiaoClockSubsystem::RemoveExpiry(int64 SeqId)
+{
+	// C6 API-ITEM-018 UnbindExpiry：按 SeqId 移除（不存在返回 0，幂等；不静默丢到期）。
+	return ExpiryQueue.RemoveAll([SeqId](const FAnjiaoExpiryEntry& E) { return E.SeqId == SeqId; });
+}
+
+void UAnjiaoClockSubsystem::SetExpiryTransactionHooks(TFunction<void()> BeginFn, TFunction<void(int64)> FlushFn)
+{
+	ExpiryBeginTransaction = MoveTemp(BeginFn);
+	ExpiryFlushEvents = MoveTemp(FlushFn);
 }
 
 void UAnjiaoClockSubsystem::RegisterPressureTickProvider(FAnjiaoPressureTickProvider Provider)
