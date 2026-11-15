@@ -346,6 +346,14 @@ struct FAnjiaoSpellRow : public FTableRowBase
 	/** ip_status：三值标签（↑ OPEN-0017；不替代法务结论）。 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Anjiao|Content")
 	EAnjiaoIpStatus IpStatus = EAnjiaoIpStatus::SRD;
+
+	/**
+	 * release_first：首发实装标记（内容导入批补列；↑ 需/30-DATA/31-spells-README「首发实装清单」，
+	 * ADR-0030 D-6：283 条 SRD 全量保留、首发 50 条高频核心 true，其余 false 后期补）。
+	 * 门控消费归 B11 法术批次；本列只承载事实，不参与结算。
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Anjiao|Content")
+	bool bReleaseFirst = false;
 };
 
 /** TYP-FOOD-ROW ← TAB-FOOD（63 §2.6，13 列；slots 不建字段 ⛔OPEN-0133）。 */

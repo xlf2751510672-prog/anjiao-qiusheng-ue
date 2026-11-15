@@ -40,17 +40,19 @@ struct FAnjiaoActionCfgRow : public FTableRowBase
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Anjiao|ActionCfg")
 	bool bIsReaction = false;
 
-	/** ACTION-INTERVAL-*：攻击间隔基准值（= 该动作冷却时长，秒；↑ ADR-0028 第 15 条；值 ⛔OPEN-0008/0016）。 */
+	/** ACTION-INTERVAL-*：攻击间隔基准值（= 该动作冷却时长，**千分之一秒**；↑ ADR-0028 第 15 条）。
+	 * 内容导入批 [技术值]：需求层逐武器间隔 0.8–2.5s 含小数（需/13-combat §3.2.6），int32 秒列无法承载 ⇒ 毫秒定点。 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Anjiao|ActionCfg")
-	int32 IntervalSeconds = 0;
+	int32 IntervalMillis = 0;
 
 	/** ACTION-RELOAD-*：远程装填时长（秒；装填计入冷却，与执行窗口并行计时；值 ⛔OPEN-0008）。 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Anjiao|ActionCfg")
 	int32 ReloadSeconds = 0;
 
-	/** STAND-*：站定时长阈值（秒；↑ INT-STAND-STILL 0.5s [已定]；值 ⛔OPEN-0008）。 */
+	/** STAND-*：站定时长阈值（**千分之一秒**；↑ INT-STAND-STILL 0.5s [已定]）。
+	 * 内容导入批 [技术值]：0.5s 小数 ⇒ 毫秒定点（500）；成立边界 ⛔OPEN-0024 仍留接缝。 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Anjiao|ActionCfg")
-	int32 StandThresholdSeconds = 0;
+	int32 StandThresholdMillis = 0;
 
 	/** STAND-*：豁免位（弩免站定 ↑ OPEN-0191 ✅；成立边界 ⛔OPEN-0024 只留列）。 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Anjiao|ActionCfg")

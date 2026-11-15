@@ -109,6 +109,12 @@ public:
 	void SetCombatReadoutFn(TFunction<bool()> Fn) { CombatReadoutFn = MoveTemp(Fn); }
 	/** ⛔ MOD-BLD：长休设施条件（帐篷/睡袋存在性）。L1 前置校验；未绑定 ⇒ 视为无设施（保守拒绝）。 */
 	void SetRestFacilityCheckFn(TFunction<bool()> Fn) { RestFacilityCheckFn = MoveTemp(Fn); }
+	/**
+	 * ⛔ MOD-BLD：长休载体行 ID（最优载体 = HP 档最高；内容导入批）。L4 按载体查档：
+	 * PRS-MULT-REST-LONG-HP-<载体行ID> 行存在则用其比例，无则回落基础行下限（↑ 需/13-combat 2.3.8 床档 50/65/75）。
+	 * 未绑定 ⇒ 基础行下限（C12 行为，接缝不猜值）。
+	 */
+	void SetLongRestCarrierFn(TFunction<FName()> Fn) { LongRestCarrierFn = MoveTemp(Fn); }
 	/** ⛔ API-CHT-005：治疗侧投递（长休 HP 恢复量 → HP）。未绑定则只记账不投递（接缝）。 */
 	// 复用既有 SetHealSink（C5）；长休 HP/理智恢复经 HealSink + ApplySanityChange。
 	/** ⛔ API-CLS-011：能力次数清零（短休/长休按恢复节拍列）。休息链 S5/L6 直调。 */
@@ -127,6 +133,9 @@ public:
 	 */
 	void SetLongRestMetabolismWindow(int64 StartSimSeconds, int64 EndSimSeconds, int32 MultPermille);
 	void ClearLongRestMetabolismWindow();
+
+	/** 压力配置视图只读口（内容导入批：装配根长休载体档行匹配消费；视图本身启动期一次成型）。 */
+	const FAnjiaoPressureCfgView& GetPressureCfgViewForCarrier() const { return Cfg; }
 
 	/**
 	 * C12 体力恢复写入口（SEQ-REST S3 短休半量体力 / L4 长休全恢复；MOD-CHR 唯一 writer）。
@@ -232,6 +241,7 @@ private:
 	TFunction<int64(int64)> FastForwardFn;
 	TFunction<bool()> CombatReadoutFn;
 	TFunction<bool()> RestFacilityCheckFn;
+	TFunction<FName()> LongRestCarrierFn;
 	TFunction<void(EAnjiaoRestKind)> ResetFeatureUsesFn;
 	TFunction<void()> LongRestSlotRecoveryFn;
 	TFunction<void(EAnjiaoRestKind, int64)> RestSaveRequestFn;

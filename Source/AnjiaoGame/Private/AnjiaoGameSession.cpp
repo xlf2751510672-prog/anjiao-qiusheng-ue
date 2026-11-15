@@ -254,6 +254,7 @@ namespace
 			Char->SetCombatReadoutFn([Gate]() -> bool { return Gate->GetCombatStateReadout().bBlocksSave; });
 		}
 		Char->SetRestFacilityCheckFn([World]() -> bool { return AnjiaoGameSession::HasRestFacility(World); });
+		Char->SetLongRestCarrierFn([World]() -> FName { return AnjiaoGameSession::GetLongRestCarrier(World); });
 		if (Prog)
 		{
 			Char->SetResetFeatureUsesFn([WeakProg](EAnjiaoRestKind Kind)
@@ -765,22 +766,53 @@ namespace AnjiaoGameSession
 		return Target;
 	}
 
+	// 长休载体候选（落成且非残骸；内容导入批：匹配改配置行驱动，真实设施行 ID 为中文，子串猜测作废）。
+	// 载体合法性 = 存在档行 PRS-MULT-REST-LONG-HP-<设施行ID> 或等于基础行后缀对应的载体（导入侧登记）。
+	bool IsRestCarrierInstance(const FAnjiaoFacilityEntry& Entry, const FAnjiaoPressureCfgView& Cfg)
+	{
+		if (Entry.IsRubble) { return false; } // 残骸不算长休载体
+		if (Entry.BuildDeadlineSimSeconds >= 0) { return false; } // 在建未落成不算
+		const FName TierRowId = FName(*(AnjiaoPressureCfgIds::RestLongHpRatio.ToString()
+			+ TEXT("-") + Entry.RowId.ToString()));
+		return Cfg.FindRow(TierRowId) != nullptr;
+	}
+
 	bool HasRestFacility(UWorld* World)
 	{
-		// 长休设施条件（帐篷/睡袋存在性，↑ 需/13-combat 2.3.8 / ADR-0030 D-2）。
-		// 读 MOD-BLD 设施实例，按行 ID 标签匹配（帐篷/睡袋行 ⛔OPEN-0008 归内容批；夹具 [测试值]）。
+		// 长休设施条件（↑ 需/13-combat 2.3.8 / ADR-0030 D-2）：读 MOD-BLD 设施实例，
+		// 按压力配置视图的载体档行匹配（无档行的设施不算载体，禁子串猜测）。
 		UAnjiaoFacilitySubsystem* Facility = FacilityOf(World);
-		if (!Facility) { return false; }
+		UAnjiaoCharacterComponent* Char = CharOf(World);
+		if (!Facility || !Char) { return false; }
+		const FAnjiaoPressureCfgView& Cfg = Char->GetPressureCfgViewForCarrier();
 		for (const FAnjiaoFacilityEntry& Entry : Facility->GetInstances().Instances)
 		{
-			if (Entry.IsRubble) { continue; } // 残骸不算长休载体
-			if (Entry.BuildDeadlineSimSeconds >= 0) { continue; } // 在建未落成不算
-			const FString RowStr = Entry.RowId.ToString();
-			if (RowStr.Contains(TEXT("TENT")) || RowStr.Contains(TEXT("SLEEPING-BAG")) || RowStr.Contains(TEXT("BED")))
-			{
-				return true;
-			}
+			if (IsRestCarrierInstance(Entry, Cfg)) { return true; }
 		}
 		return false;
+	}
+
+	FName GetLongRestCarrier(UWorld* World)
+	{
+		// 最优载体 = HP 档比例最高（同档取先遍历者；设施实例序稳定）。无载体 ⇒ NAME_None（休息链回落基础行下限）。
+		UAnjiaoFacilitySubsystem* Facility = FacilityOf(World);
+		UAnjiaoCharacterComponent* Char = CharOf(World);
+		if (!Facility || !Char) { return NAME_None; }
+		const FAnjiaoPressureCfgView& Cfg = Char->GetPressureCfgViewForCarrier();
+		FName Best = NAME_None;
+		int32 BestNumer = -1;
+		for (const FAnjiaoFacilityEntry& Entry : Facility->GetInstances().Instances)
+		{
+			if (!IsRestCarrierInstance(Entry, Cfg)) { continue; }
+			const FName TierRowId = FName(*(AnjiaoPressureCfgIds::RestLongHpRatio.ToString()
+				+ TEXT("-") + Entry.RowId.ToString()));
+			const FAnjiaoPressureCfgRow* TierRow = Cfg.FindRow(TierRowId);
+			if (TierRow && TierRow->Numer > BestNumer)
+			{
+				BestNumer = TierRow->Numer;
+				Best = Entry.RowId;
+			}
+		}
+		return Best;
 	}
 }

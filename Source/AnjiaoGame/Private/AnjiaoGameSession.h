@@ -46,6 +46,9 @@ namespace AnjiaoGameSession
 	/** 长休目标时刻（次日拂晓边界，经日历相位行换算；装配根注入角色组件接缝）。 */
 	int64 ComputeLongRestTarget(UWorld* World, int64 NowSimSeconds);
 
-	/** 长休设施条件（帐篷/睡袋存在性，读 MOD-BLD 设施实例；装配根注入角色组件接缝）。 */
+	/** 长休设施条件（载体存在性，按 PRS-MULT-REST-LONG-HP-* 档行匹配；装配根注入角色组件接缝）。 */
 	bool HasRestFacility(UWorld* World);
+
+	/** 最优长休载体行 ID（HP 档最高；无载体返回 NAME_None；内容导入批，装配根注入角色组件接缝）。 */
+	FName GetLongRestCarrier(UWorld* World);
 }

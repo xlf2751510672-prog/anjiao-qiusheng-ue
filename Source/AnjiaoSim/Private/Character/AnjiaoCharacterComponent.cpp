@@ -925,7 +925,28 @@ FAnjiaoRestOutcome UAnjiaoCharacterComponent::RequestRest(EAnjiaoRestKind RestKi
 		// L4 HP 恢复（MaxHp×比例，治疗侧 API-CHT-005，INV-02）+ 理智恢复（受日增封顶 INV-05）+ 体力全恢复。
 		if (MaxHpReadoutFn.IsSet() && HealSink.IsSet())
 		{
-			const FAnjiaoPressureCfgRow* HpRatioRow = Cfg.FindRow(AnjiaoPressureCfgIds::RestLongHpRatio);
+			// 载体分档（内容导入批；↑ 需/13-combat 2.3.8：地铺 50/简易床 65/木床+床垫 75、帐篷 65、睡袋 50[初值]）：
+			// 载体行 ID 经接缝取（最优载体），查 PRS-MULT-REST-LONG-HP-<载体行ID> 档行；
+			// 无载体/无档行 ⇒ 回落基础行下限（不猜值；基础行缺失仍断言报 OPEN-0008）。
+			const FAnjiaoPressureCfgRow* HpRatioRow = nullptr;
+			if (LongRestCarrierFn.IsSet())
+			{
+				const FName CarrierRowId = LongRestCarrierFn();
+				if (!CarrierRowId.IsNone())
+				{
+					const FName TierRowId = FName(*(AnjiaoPressureCfgIds::RestLongHpRatio.ToString()
+						+ TEXT("-") + CarrierRowId.ToString()));
+					const FAnjiaoPressureCfgRow* TierRow = Cfg.FindRow(TierRowId);
+					if (TierRow != nullptr && TierRow->Denum > 0)
+					{
+						HpRatioRow = TierRow;
+					}
+				}
+			}
+			if (HpRatioRow == nullptr)
+			{
+				HpRatioRow = Cfg.FindRow(AnjiaoPressureCfgIds::RestLongHpRatio);
+			}
 			checkf(HpRatioRow != nullptr && HpRatioRow->Denum > 0,
 				TEXT("SEQ-REST OPEN-0008: 缺长休 HP 恢复比例行 PRS-MULT-REST-LONG-HP（禁猜值）"));
 			if (HpRatioRow != nullptr && HpRatioRow->Denum > 0)

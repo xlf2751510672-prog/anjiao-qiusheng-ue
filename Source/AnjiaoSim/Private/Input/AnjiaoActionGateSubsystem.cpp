@@ -43,7 +43,7 @@ void UAnjiaoActionGateSubsystem::LoadActionConfig()
 	TMap<FName, FAnjiaoActionCfgRow> Rows;
 	const TArray<FName> Fields = AnjiaoCheckedTableLoad::FieldSet({
 		TEXT("Id"), TEXT("ExecSeconds"), TEXT("bIsAttack"), TEXT("bLocksMovement"), TEXT("bIsReaction"),
-		TEXT("IntervalSeconds"), TEXT("ReloadSeconds"), TEXT("StandThresholdSeconds"), TEXT("bExempt"),
+		TEXT("IntervalMillis"), TEXT("ReloadSeconds"), TEXT("StandThresholdMillis"), TEXT("bExempt"),
 		TEXT("Slot"), TEXT("SwapActionRowId"), TEXT("SwapRowId"), TEXT("CombatExitSeconds"), TEXT("SourceRef") });
 	AnjiaoCheckedTableLoad::LoadTableChecked<FAnjiaoActionCfgRow>(
 		TEXT("/Game/Data/DT_ActionCfg.DT_ActionCfg"),
@@ -194,7 +194,8 @@ int64 UAnjiaoActionGateSubsystem::EvaluateCooldownEnd(FName ActionRowId, int64 S
 	}
 	const int32 RatioPermille = AnjiaoStackRules::EvaluateStacks(Items).RatioProductPermille;
 	// 冷却时长 = 基准 × 比率（千分比定点 floor）；装填计入冷却（ACTION-RELOAD-* 行）。
-	int64 CooldownSeconds = (static_cast<int64>(IntervalRow->IntervalSeconds) * RatioPermille) / 1000;
+	// 间隔基准列 = 千分之一秒（内容导入批 [技术值]，承载 0.8–2.5s 小数）⇒ 先乘比率再除 1000 回模拟秒。
+	int64 CooldownSeconds = (static_cast<int64>(IntervalRow->IntervalMillis) * RatioPermille) / 1000000;
 	const FAnjiaoActionCfgRow* ExecRow = Cfg.FindRow(ActionRowId);
 	if (ExecRow != nullptr && ExecRow->bIsAttack)
 	{
@@ -330,8 +331,10 @@ FAnjiaoStandStillReadout UAnjiaoActionGateSubsystem::GetStandStillReadout() cons
 		TEXT("[Anjiao] API-INP-004 OPEN-0008: DT_ActionCfg 缺 STAND-* 行（站定阈值禁猜值）"));
 	if (StandRow != nullptr)
 	{
-		Out.RequiredDurationSimSeconds = StandRow->StandThresholdSeconds;
-		Out.bSatisfied = Out.bStandingStill && (At - Gate.StandStillSinceSimSeconds >= StandRow->StandThresholdSeconds);
+		// 站定阈值列 = 千分之一秒（内容导入批 [技术值]，0.5s=500）⇒ 换算模拟秒比较。
+		const int64 RequiredSeconds = static_cast<int64>(StandRow->StandThresholdMillis) / 1000;
+		Out.RequiredDurationSimSeconds = RequiredSeconds;
+		Out.bSatisfied = Out.bStandingStill && (At - Gate.StandStillSinceSimSeconds >= RequiredSeconds);
 	}
 	return Out;
 }

@@ -16,6 +16,14 @@ namespace
 		// 快进过建造工时（10 秒）落成。
 		F.Clock->RequestFastForward(F.Clock->GetSimSeconds() + 20);
 	}
+
+	// 建木床（长休载体高档；内容导入批分档判据用）。
+	void BuildBed(FFixture& F)
+	{
+		FAnjiaoCellKey BedCell; BedCell.X = 5; BedCell.Y = 5;
+		F.Facility->BeginBuild(FName(TEXT("FAC-BED")), EAnjiaoFacilityTier::T0, BedCell);
+		F.Clock->RequestFastForward(F.Clock->GetSimSeconds() + 20);
+	}
 }
 
 // ============================================================ GWT-REST-01：短休产出与生命骰
@@ -77,8 +85,9 @@ bool FAnjiaoRest02Test::RunTest(const FString& Parameters)
 	BuildTent(F);
 	// 起点设为夜间（SimSeconds=0 落夜间）；扣体力/HP/理智 + 用 HD + 用法术位（战士无法术位，用能力次数）。
 	F.Char->SpendVigor(60, FName(TEXT("TEST-DRAIN")));
-	F.Dmg->ApplyHpDelta(-8, FName(TEXT("TEST-WOUND")));
-	F.Char->SpendHitDie(); // HD 已用 1
+	// 扣 MaxHp−1：SpendHitDie 回 6 后余 5，长休帐篷档 +7 不触 MaxHp 钳制（可精确断言）。
+	F.Dmg->ApplyHpDelta(-(F.Dmg->GetMaxHp() - 1), FName(TEXT("TEST-WOUND")));
+	F.Char->SpendHitDie(); // HD 已用 1（回 6 HP）
 	F.Prog->SpendFeatureUse(AnjiaoClsCfgIds::FeatureSecondWind); // 能力次数已用
 
 	int32 RestEventCount = 0;
@@ -94,8 +103,9 @@ bool FAnjiaoRest02Test::RunTest(const FString& Parameters)
 	const int64 Arrived = F.Clock->GetSimSeconds();
 	TestTrue(TEXT("时钟推进到次日拂晓"), Arrived > Before);
 	TestEqual(TEXT("到达时刻 6:00"), AnjiaoTimeRules::HourOfDay(AnjiaoTimeRules::SecOfDay(Arrived)), 6);
-	// HP 恢复（MaxHp×50%）+ 体力全恢复 + HD 全回满 + 能力次数清零。
-	TestTrue(TEXT("HP 已恢复"), F.Dmg->GetCurrentHp() > 0);
+	// HP 恢复（帐篷载体档 65%，↑ 需/13-combat 2.3.8）+ 体力全恢复 + HD 全回满 + 能力次数清零。
+	// 基线 5（MaxHp−1 伤口 − HD 回 6）+ MaxHp×65%=7 ⇒ 12 恰不触钳制，精确断言。
+	TestEqual(TEXT("HP 按帐篷档 65% 恢复"), F.Dmg->GetCurrentHp(), 5 + F.Dmg->GetMaxHp() * 65 / 100);
 	TestEqual(TEXT("体力全恢复"), F.Char->GetPressureReadout(EAnjiaoPressureId::VIGOR).CurrentValue, 100);
 	TestEqual(TEXT("HD 全回满"), F.Char->GetAttributes().HitDiceSpent, 0);
 	TestEqual(TEXT("能力次数清零"), F.Prog->GetFeatureReadout(AnjiaoClsCfgIds::FeatureSecondWind).UsesRemaining, 1);
@@ -143,6 +153,69 @@ bool FAnjiaoRest05Test::RunTest(const FString& Parameters)
 	F.Gate->ReportCombatAnchor(EAnjiaoCombatAnchorKind::DAMAGE_TAKEN, 1, F.Clock->GetSimSeconds());
 	const FAnjiaoRestOutcome InCombat = F.Char->RequestRest(EAnjiaoRestKind::SHORT, true);
 	TestFalse(TEXT("战斗态短休拒绝"), InCombat.bSettled);
+	return true;
+}
+
+// ============================================================ 内容导入批：长休 HP 载体分档（床档 50/65/75，↑ 需/13-combat 2.3.8）
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAnjiaoRestCarrierTierTest, "Anjiao.Rest.CarrierTier.HpRatioByCarrier", Flags)
+bool FAnjiaoRestCarrierTierTest::RunTest(const FString& Parameters)
+{
+	// ① 最优载体 = HP 档最高（帐篷 65 + 木床 75 ⇒ 取木床）。
+	{
+		FFixture F; F.Setup(false);
+		BuildTent(F);
+		BuildBed(F);
+		F.Dmg->ApplyHpDelta(-10, FName(TEXT("TEST-WOUND"))); // MaxHp 12 ⇒ 伤后 2
+		const FAnjiaoRestOutcome Out = F.Char->RequestRest(EAnjiaoRestKind::LONG, false);
+		TestTrue(TEXT("双载体长休结算成功"), Out.bSettled);
+		TestEqual(TEXT("HP 按最优载体木床档 75% 恢复"), F.Dmg->GetCurrentHp(), 2 + F.Dmg->GetMaxHp() * 75 / 100);
+	}
+	// ② 单帐篷 ⇒ 65% 档。
+	{
+		FFixture F; F.Setup(false);
+		BuildTent(F);
+		F.Dmg->ApplyHpDelta(-10, FName(TEXT("TEST-WOUND")));
+		const FAnjiaoRestOutcome Out = F.Char->RequestRest(EAnjiaoRestKind::LONG, false);
+		TestTrue(TEXT("单帐篷长休结算成功"), Out.bSettled);
+		TestEqual(TEXT("HP 按帐篷档 65% 恢复"), F.Dmg->GetCurrentHp(), 2 + F.Dmg->GetMaxHp() * 65 / 100);
+	}
+	// ③ 单木床 ⇒ 75% 档。
+	{
+		FFixture F; F.Setup(false);
+		BuildBed(F);
+		F.Dmg->ApplyHpDelta(-10, FName(TEXT("TEST-WOUND")));
+		const FAnjiaoRestOutcome Out = F.Char->RequestRest(EAnjiaoRestKind::LONG, false);
+		TestTrue(TEXT("单木床长休结算成功"), Out.bSettled);
+		TestEqual(TEXT("HP 按木床档 75% 恢复"), F.Dmg->GetCurrentHp(), 2 + F.Dmg->GetMaxHp() * 75 / 100);
+	}
+	// ④ 无档行载体 ⇒ 回落基础行 50% 下限（不猜值；地铺语义，经存档恢复口注入实例）。
+	{
+		FFixture F; F.Setup(false);
+		FAnjiaoFacilityInstances Inst;
+		FAnjiaoFacilityEntry FloorBed;
+		FloorBed.FacilityInstanceId = 1;
+		FloorBed.RowId = FName(TEXT("FAC-FLOOR-BED")); // 无 PRS-MULT-REST-LONG-HP-FAC-FLOOR-BED 档行
+		FloorBed.BuildDeadlineSimSeconds = -1; // 落成
+		Inst.Instances.Add(FloorBed);
+		Inst.NextFacilityInstanceId = 2;
+		FAnjiaoFacilitySlots Slots; FAnjiaoFacilityWear Wear; FAnjiaoFacilityStorage Storage;
+		F.Facility->ImportState(MoveTemp(Inst), MoveTemp(Slots), MoveTemp(Wear), MoveTemp(Storage));
+		// 设施条件放宽（模拟地铺合法）：载体接缝返回地铺行，RequestRest 查无档行 ⇒ 回落基础行。
+		F.Char->SetRestFacilityCheckFn([]() -> bool { return true; });
+		F.Char->SetLongRestCarrierFn([]() -> FName { return FName(TEXT("FAC-FLOOR-BED")); });
+		F.Dmg->ApplyHpDelta(-10, FName(TEXT("TEST-WOUND")));
+		const FAnjiaoRestOutcome Out = F.Char->RequestRest(EAnjiaoRestKind::LONG, false);
+		TestTrue(TEXT("无档行载体长休结算成功（回落）"), Out.bSettled);
+		TestEqual(TEXT("HP 回落基础行 50% 下限"), F.Dmg->GetCurrentHp(), 2 + F.Dmg->GetMaxHp() * 50 / 100);
+	}
+	// ⑤ 无任何载体 ⇒ 拒绝（零副作用，不降级）。
+	{
+		FFixture F; F.Setup(false);
+		const FAnjiaoRestOutcome Out = F.Char->RequestRest(EAnjiaoRestKind::LONG, false);
+		TestFalse(TEXT("无载体长休拒绝"), Out.bSettled);
+		TestEqual(TEXT("拒绝理由 = 无设施"), Out.BlockReasonRowId, FName(TEXT("REST-BLOCK-NO-FACILITY")));
+	}
 	return true;
 }
 

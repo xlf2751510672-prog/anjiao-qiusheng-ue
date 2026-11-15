@@ -25,11 +25,11 @@ namespace
 	// ---- [测试值] 动作配置夹具 ----
 
 	void PutAction(FAnjiaoActionCfgView& V, FName Id, int32 ExecSeconds, bool bAttack, bool bReaction = false,
-		int32 IntervalSeconds = 0, int32 ReloadSeconds = 0)
+		int32 IntervalMillis = 0, int32 ReloadSeconds = 0)
 	{
 		FAnjiaoActionCfgRow R;
 		R.Id = Id; R.ExecSeconds = ExecSeconds; R.bIsAttack = bAttack; R.bLocksMovement = bAttack;
-		R.bIsReaction = bReaction; R.IntervalSeconds = IntervalSeconds; R.ReloadSeconds = ReloadSeconds;
+		R.bIsReaction = bReaction; R.IntervalMillis = IntervalMillis; R.ReloadSeconds = ReloadSeconds;
 		R.SourceRef = TEXT("[测试值]");
 		V.Rows.Add(Id, R);
 	}
@@ -42,15 +42,15 @@ namespace
 		PutAction(V, ExecAttackRanged, 2, true, false, 0);
 		PutAction(V, ExecReaction, 1, false, true, 0);
 		// 间隔基准 [测试值]（冷却 = 间隔；OPEN-0237 ✅）。
-		FAnjiaoActionCfgRow MeleeInterval; MeleeInterval.Id = IntervalAttackMelee; MeleeInterval.IntervalSeconds = 3; MeleeInterval.SourceRef = TEXT("[测试值]");
+		FAnjiaoActionCfgRow MeleeInterval; MeleeInterval.Id = IntervalAttackMelee; MeleeInterval.IntervalMillis = 3000; MeleeInterval.SourceRef = TEXT("[测试值]");
 		V.Rows.Add(IntervalAttackMelee, MeleeInterval);
-		FAnjiaoActionCfgRow RangedInterval; RangedInterval.Id = IntervalAttackRanged; RangedInterval.IntervalSeconds = 3; RangedInterval.SourceRef = TEXT("[测试值]");
+		FAnjiaoActionCfgRow RangedInterval; RangedInterval.Id = IntervalAttackRanged; RangedInterval.IntervalMillis = 3000; RangedInterval.SourceRef = TEXT("[测试值]");
 		V.Rows.Add(IntervalAttackRanged, RangedInterval);
 		// 装填 [测试值]（远程装填 1 秒计入冷却）。
 		FAnjiaoActionCfgRow Reload; Reload.Id = ReloadRanged; Reload.ReloadSeconds = 1; Reload.SourceRef = TEXT("[测试值]");
 		V.Rows.Add(ReloadRanged, Reload);
 		// 站定阈值 [测试值]（0.5 秒 ↑ INT-STAND-STILL）。
-		FAnjiaoActionCfgRow Stand; Stand.Id = StandRanged; Stand.StandThresholdSeconds = 1; Stand.bExempt = false; Stand.SourceRef = TEXT("[测试值]");
+		FAnjiaoActionCfgRow Stand; Stand.Id = StandRanged; Stand.StandThresholdMillis = 1000; Stand.bExempt = false; Stand.SourceRef = TEXT("[测试值]");
 		V.Rows.Add(StandRanged, Stand);
 		// 脱战秒数 [测试值]（5 秒 ↑ INT-COMBAT-STATE；值 ⛔OPEN-0008）。
 		FAnjiaoActionCfgRow Combat; Combat.Id = CombatExit; Combat.CombatExitSeconds = 5; Combat.SourceRef = TEXT("[测试值]");

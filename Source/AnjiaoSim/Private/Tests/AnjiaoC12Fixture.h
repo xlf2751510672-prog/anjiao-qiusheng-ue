@@ -129,6 +129,10 @@ namespace AnjiaoC12
 		Put(RestShortDuration, Vi, EAnjiaoCfgKind::PERIOD, 0, 0, 600, 1);
 		Put(RestShortVigorRatio, Vi, EAnjiaoCfgKind::MULT, 0, 0, 1, 2);
 		Put(RestLongHpRatio, H, EAnjiaoCfgKind::MULT, 0, 0, 1, 2);
+		// 长休载体档行（内容导入批；[测试值]=需求层已定床档 帐篷65/木床+床垫75，↑ 需/13-combat 2.3.8）。
+		// 行 ID 约定 = RestLongHpRatio + "-" + 设施行 ID；无档行载体回落基础行 50% 下限。
+		Put(FName(TEXT("PRS-MULT-REST-LONG-HP-FAC-TENT")), H, EAnjiaoCfgKind::MULT, 0, 0, 65, 100);
+		Put(FName(TEXT("PRS-MULT-REST-LONG-HP-FAC-BED")), H, EAnjiaoCfgKind::MULT, 0, 0, 75, 100);
 		Put(RestLongSanityAmount, S, EAnjiaoCfgKind::CAP, 0, 0, 30, 1);
 		Put(MultLongRestMetabolism, H, EAnjiaoCfgKind::MULT, 0, 0, 1, 2);
 		for (TPair<EAnjiaoPressureId, TArray<FAnjiaoPressureCfgRow>>& Pair : V.BandRows)
@@ -229,18 +233,18 @@ namespace AnjiaoC12
 	{
 		using namespace AnjiaoActionCfgIds;
 		FAnjiaoActionCfgView V;
-		auto PutExec = [&V](FName Id, int32 Exec, bool bAttack, int32 Interval)
+		auto PutExec = [&V](FName Id, int32 Exec, bool bAttack, int32 IntervalMillis)
 		{
 			FAnjiaoActionCfgRow R; R.Id = Id; R.ExecSeconds = Exec; R.bIsAttack = bAttack; R.bLocksMovement = bAttack;
-			R.IntervalSeconds = Interval; R.SourceRef = TEXT("[测试值]"); V.Rows.Add(Id, R);
+			R.IntervalMillis = IntervalMillis; R.SourceRef = TEXT("[测试值]"); V.Rows.Add(Id, R);
 		};
-		PutExec(ExecAttackMelee, 2, true, 3);
-		PutExec(ExecAttackRanged, 2, true, 3);
-		FAnjiaoActionCfgRow MeleeInterval; MeleeInterval.Id = IntervalAttackMelee; MeleeInterval.IntervalSeconds = 3; MeleeInterval.SourceRef = TEXT("[测试值]");
+		PutExec(ExecAttackMelee, 2, true, 3000);
+		PutExec(ExecAttackRanged, 2, true, 3000);
+		FAnjiaoActionCfgRow MeleeInterval; MeleeInterval.Id = IntervalAttackMelee; MeleeInterval.IntervalMillis = 3000; MeleeInterval.SourceRef = TEXT("[测试值]");
 		V.Rows.Add(IntervalAttackMelee, MeleeInterval);
-		FAnjiaoActionCfgRow RangedInterval; RangedInterval.Id = IntervalAttackRanged; RangedInterval.IntervalSeconds = 3; RangedInterval.SourceRef = TEXT("[测试值]");
+		FAnjiaoActionCfgRow RangedInterval; RangedInterval.Id = IntervalAttackRanged; RangedInterval.IntervalMillis = 3000; RangedInterval.SourceRef = TEXT("[测试值]");
 		V.Rows.Add(IntervalAttackRanged, RangedInterval);
-		FAnjiaoActionCfgRow Stand; Stand.Id = StandRanged; Stand.StandThresholdSeconds = 1; Stand.SourceRef = TEXT("[测试值]");
+		FAnjiaoActionCfgRow Stand; Stand.Id = StandRanged; Stand.StandThresholdMillis = 1000; Stand.SourceRef = TEXT("[测试值]");
 		V.Rows.Add(StandRanged, Stand);
 		FAnjiaoActionCfgRow Combat; Combat.Id = CombatExit; Combat.CombatExitSeconds = 5; Combat.SourceRef = TEXT("[测试值]");
 		V.Rows.Add(CombatExit, Combat);
@@ -269,6 +273,7 @@ namespace AnjiaoC12
 		};
 		Put(StorageOrderDefault, EAnjiaoCfgKind::CAP, SubjectStorageOrder, 0, 1, 0, 0, 0, false, NAME_None, { FName(TEXT("BAG-MAIN")) });
 		Put(FName(TEXT("FAC-BUILD-TENT")), EAnjiaoCfgKind::PERIOD, SubjectBuild, 0, 2000, 0, 0, 10, true, FName(TEXT("FAC-TENT")));
+		Put(FName(TEXT("FAC-BUILD-BED")), EAnjiaoCfgKind::PERIOD, SubjectBuild, 0, 2000, 0, 0, 10, true, FName(TEXT("FAC-BED")));
 		V.bReady = true;
 		return V;
 	}
@@ -460,6 +465,10 @@ namespace AnjiaoC12
 			FAnjiaoFacilityRow Tent; Tent.RowId = FName(TEXT("FAC-TENT")); Tent.FootprintCells = FIntPoint(2, 2);
 			Tent.BuildWorkSeconds = 10; Tent.FacilityCategory = EAnjiaoFacilityCategory::STRUCTURE;
 			Content.Snap.Facilities.Add(Tent.RowId, Tent);
+			// 木床设施行（长休载体高档；内容导入批分档测试用）。
+			FAnjiaoFacilityRow Bed; Bed.RowId = FName(TEXT("FAC-BED")); Bed.FootprintCells = FIntPoint(2, 2);
+			Bed.BuildWorkSeconds = 10; Bed.FacilityCategory = EAnjiaoFacilityCategory::STRUCTURE;
+			Content.Snap.Facilities.Add(Bed.RowId, Bed);
 
 			// 角色（免构造 Actor）+ 压力服务。
 			Pressure.Reset(NewObject<UAnjiaoPressureTickService>(World.Get()));
@@ -569,13 +578,36 @@ namespace AnjiaoC12
 			// 休息链上游接缝。
 			Char->SetFastForwardFn([this](int64 T) -> int64 { return Clock->RequestFastForward(T); });
 			Char->SetCombatReadoutFn([this]() -> bool { return Gate->GetCombatStateReadout().bBlocksSave; });
-			Char->SetRestFacilityCheckFn([this]() -> bool
+			// 载体合法性 = 存在档行 PRS-MULT-REST-LONG-HP-<设施行ID>（同生产 HasRestFacility 口径，禁子串猜测）。
+			auto IsCarrierInstance = [this](const FAnjiaoFacilityEntry& E) -> bool
+			{
+				if (E.IsRubble || E.BuildDeadlineSimSeconds >= 0) { return false; }
+				const FName TierRowId = FName(*(AnjiaoPressureCfgIds::RestLongHpRatio.ToString()
+					+ TEXT("-") + E.RowId.ToString()));
+				return Char->GetPressureCfgViewForCarrier().FindRow(TierRowId) != nullptr;
+			};
+			Char->SetRestFacilityCheckFn([this, IsCarrierInstance]() -> bool
 			{
 				for (const FAnjiaoFacilityEntry& E : Facility->GetInstances().Instances)
 				{
-					if (!E.IsRubble && E.BuildDeadlineSimSeconds < 0 && E.RowId.ToString().Contains(TEXT("TENT"))) { return true; }
+					if (IsCarrierInstance(E)) { return true; }
 				}
 				return false;
+			});
+			Char->SetLongRestCarrierFn([this, IsCarrierInstance]() -> FName
+			{
+				// 最优载体 = HP 档比例最高（同生产 GetLongRestCarrier 口径）。
+				FName Best = NAME_None;
+				int32 BestNumer = -1;
+				for (const FAnjiaoFacilityEntry& E : Facility->GetInstances().Instances)
+				{
+					if (!IsCarrierInstance(E)) { continue; }
+					const FName TierRowId = FName(*(AnjiaoPressureCfgIds::RestLongHpRatio.ToString()
+						+ TEXT("-") + E.RowId.ToString()));
+					const FAnjiaoPressureCfgRow* TierRow = Char->GetPressureCfgViewForCarrier().FindRow(TierRowId);
+					if (TierRow && TierRow->Numer > BestNumer) { BestNumer = TierRow->Numer; Best = E.RowId; }
+				}
+				return Best;
 			});
 			Char->SetResetFeatureUsesFn([this](EAnjiaoRestKind K) { Prog->ResetFeatureUses(K); });
 			Char->SetLongRestSlotRecoveryFn([this]() { Magic->RecoverAllSlotsLongRest(); });

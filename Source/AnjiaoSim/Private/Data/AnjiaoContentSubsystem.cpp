@@ -36,7 +36,7 @@ void UAnjiaoContentSubsystem::LoadContent()
 		TEXT("RowId"), TEXT("DisplayName"), TEXT("Level"), TEXT("CastingSeconds"), TEXT("RangeCells"),
 		TEXT("DurationSimSeconds"), TEXT("bConcentration"), TEXT("Resolution"), TEXT("DamageExpr"),
 		TEXT("DamageType"), TEXT("VigorCost"), TEXT("CooldownSeconds"), TEXT("UpcastNote"),
-		TEXT("ClassRowIds"), TEXT("IpStatus") });
+		TEXT("ClassRowIds"), TEXT("IpStatus"), TEXT("bReleaseFirst") });
 	const TArray<FName> FoodFields = FieldSet({
 		TEXT("RowId"), TEXT("DisplayName"), TEXT("Tier"), TEXT("HungerRecover"), TEXT("SanityRecover"),
 		TEXT("BuffRowId"), TEXT("WeightKg"), TEXT("ShelfLifeDays"), TEXT("bRawRisk"), TEXT("Ingredients"),

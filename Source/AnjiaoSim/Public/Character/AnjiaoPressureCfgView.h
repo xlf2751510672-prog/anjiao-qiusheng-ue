@@ -87,6 +87,9 @@ namespace AnjiaoPressureCfgIds
 	inline const FName RestShortVigorRatio = FName(TEXT("PRS-MULT-REST-SHORT-VIGOR"));
 	// 长休 HP 恢复比例（MULT；Numer/Denum=占最大 HP 比例，无床载体取下限，↑ 需/13-combat 2.3.8）。
 	inline const FName RestLongHpRatio = FName(TEXT("PRS-MULT-REST-LONG-HP"));
+	// 载体档行（内容导入批 [技术值] 命名约定）：RestLongHpRatio + "-" + 设施行 ID（如 PRS-MULT-REST-LONG-HP-FAC-简易床）。
+	// 床档 50/65/75%、帐篷 65、睡袋 50[初值]（↑ 需/13-combat 2.3.8）；RequestRest 按载体查行，无档行回落基础行下限。
+	// 不加列（62 §2.11 十列纪律）：载体映射走行 ID 后缀约定，导入脚本逐行标 SourceRef。
 	// 长休理智恢复量（CAP；Numer=点数，受日增封顶 INV-05，↑ 需/13-combat 2.3.8）。
 	inline const FName RestLongSanityAmount = FName(TEXT("PRS-CAP-REST-LONG-SANITY"));
 	// 长休代谢倍率（MULT；Numer/Denum，↑ 需/12-character 3.5.1 ×0.5；与 FOOD METAB-LONGREST 同口径，CHR 计账消费）。
