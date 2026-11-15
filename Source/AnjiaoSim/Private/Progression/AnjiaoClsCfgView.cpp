@@ -16,11 +16,13 @@ void BuildClsConfigView(const TMap<FName, FAnjiaoClsCfgRow>& Rows, FAnjiaoClsCfg
 	}
 
 	// XP 阈值曲线单调性（若存在 XP-* 行）：1→12 级阈值递增；缺行不在此断言（按需触发报号，GWT-CLS-06）。
+	// 注：只校验等级阈值行 CLS-XP-NN；XP 来源行 CLS-XP-SRC-*（XpGrant 轴，XpThreshold=0）不参与阈值单调。
 	TArray<const FAnjiaoClsCfgRow*> XpRows = OutView.RowsWithPrefix(TEXT("CLS-XP-"));
 	int32 PrevThreshold = -1;
 	for (const FAnjiaoClsCfgRow* Row : XpRows)
 	{
 		if (Row == nullptr) { continue; }
+		if (Row->Id.ToString().StartsWith(TEXT("CLS-XP-SRC-"))) { continue; } // 来源行非阈值行
 		checkf(Row->XpThreshold >= PrevThreshold,
 			TEXT("[Anjiao] SEQ-BOOT: DT_ClassCfg XP-* 阈值非单调（'%s' = %d < 前级 %d）"),
 			*Row->Id.ToString(), Row->XpThreshold, PrevThreshold);

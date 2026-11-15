@@ -16,6 +16,8 @@ AAnjiaoCharacterPawn::AAnjiaoCharacterPawn()
 	CapsuleComponent = CreateDefaultSubobject<UCapsuleComponent>(TEXT("Capsule"));
 	CapsuleComponent->InitCapsuleSize(34.0f, 88.0f);
 	CapsuleComponent->SetCollisionProfileName(TEXT("Pawn"));
+	// 根组件须 Movable：CreateDefaultSubobject 默认 Static，静态组件运行时位移被引擎静默忽略。
+	CapsuleComponent->SetMobility(EComponentMobility::Movable);
 	RootComponent = CapsuleComponent;
 
 	// 模拟层组件（MOD-CHR/MOD-CLS/MOD-CHT；创建链 C8 初始化面，读档 L7 同入口回填）。

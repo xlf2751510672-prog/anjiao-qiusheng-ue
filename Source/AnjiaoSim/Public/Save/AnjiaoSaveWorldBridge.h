@@ -51,6 +51,10 @@ public:
 #endif
 
 private:
+	/** 成长组件懒取（Initialize 时角色未就位则缓存为空；收面/回填时经主角色补取）。
+	 *  读档重建新 Pawn 后旧组件失效 ⇒ 每次现取不缓死（第五十九批读档同路修复）。 */
+	UAnjiaoProgressionComponent* ProgressionNow() const;
+
 	/** 各 writer 宿主弱引用（Initialize 时收集；组件/子系统销毁自动失效）。 */
 	TWeakObjectPtr<UAnjiaoClockSubsystem> Clock;          // 进程级（经 GameInstance）
 	TWeakObjectPtr<UAnjiaoPressureTickService> Pressure;  // World 级（角色面经它取主角色）

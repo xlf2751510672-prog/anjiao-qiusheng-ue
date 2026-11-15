@@ -67,6 +67,11 @@ public:
 	/** 生产路径：由 PressureTickService 传入已受检加载并启动断言通过的配置视图（拷贝）。 */
 	void InitializeWithConfig(const FAnjiaoPressureCfgView& InCfg);
 
+	/** 创建期三压力当前值播种（SEQ-CHAR-CREATE C7；唯一 writer 仍是本组件，GWT-CHR-02）。
+	 *  新建角色 CurrentValues 为空，写入口（ApplyHungerDelta 等）读 prev 档需键在位 ⇒ 先播种 0 再经写入口加初值。
+	 *  幂等：已有键不覆盖（读档路径经 RestoreFromSave 逐字回填，不经此口）。类比 InitializeCurrentHp 先例。 */
+	void InitializePressureValues();
+
 	/** RUN-CHR-* 只读面（C7 存档汇总 / 判据用；唯一 writer 仍是本组件写入口）。 */
 	const FAnjiaoCharacterAttributes& GetAttributes() const { return Attributes; }
 	const FAnjiaoPressures& GetPressures() const { return Pressures; }

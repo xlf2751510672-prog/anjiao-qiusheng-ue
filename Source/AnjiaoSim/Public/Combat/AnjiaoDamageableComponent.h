@@ -45,6 +45,10 @@ public:
 	/** 初始当前 HP 注入（创建链 B15 / 内容行；唯一例外的 CurrentHp 直写——初始化不是结算，记回执）。 */
 	void InitializeCurrentHp(int32 Hp);
 
+	/** [玩测脚手架] 当前 HP 只读反射口（供 PIE 冒烟经 Python 读权威状态；零规则零写）。 */
+	UFUNCTION(BlueprintPure, Category = "Anjiao|Playtest")
+	int32 PlaytestReadHp() const { return Vitals.CurrentHp; }
+
 	/** RUN-CHT-* 读档恢复（C7：整体恢复，不走结算；恢复后校验越界断言不截断）。 */
 	void RestoreVitals(const FAnjiaoVitals& InVitals);
 	void RestoreMitigations(const FAnjiaoMitigations& InMitigations);

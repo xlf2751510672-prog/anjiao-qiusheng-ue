@@ -27,6 +27,20 @@ void UAnjiaoCharacterComponent::InitializeWithConfig(const FAnjiaoPressureCfgVie
 	LastSettledAnchorSimSeconds = (TodayAnchor > Now) ? TodayAnchor - AnjiaoTimeRules::DayLengthSimSeconds : TodayAnchor;
 }
 
+void UAnjiaoCharacterComponent::InitializePressureValues()
+{
+	// 创建期三压力当前值播种（SEQ-CHAR-CREATE C7）：新建角色 CurrentValues 为空，
+	// 写入口读 prev 档需键在位 ⇒ 先播种 0，再由创建链经写入口加初值（100）。
+	// 幂等：已有键不覆盖（读档经 RestoreFromSave 逐字回填，不经此口）。
+	for (EAnjiaoPressureId P : { EAnjiaoPressureId::HUNGER, EAnjiaoPressureId::VIGOR, EAnjiaoPressureId::SANITY })
+	{
+		if (!Pressures.CurrentValues.Contains(P))
+		{
+			Pressures.CurrentValues.Add(P, 0);
+		}
+	}
+}
+
 void UAnjiaoCharacterComponent::SeedPeriodDueIfEmpty()
 {
 	// 新游戏起点 SimSeconds=0：各周期 next-due = Period（绝对时刻，ADR-S-0009 D-1）。

@@ -10,6 +10,15 @@
 #include "AnjiaoMenuWidget.h"
 #include "AnjiaoInputCollectorComponent.h"
 #include "AnjiaoCharacterMoveComponent.h"
+#include "AnjiaoPlaytestScaffold.h"
+#include "AnjiaoPlaytestDummy.h"
+#include "InputAction.h"
+#include "InputMappingContext.h"
+#include "Services/AnjiaoEcoApi.h"
+#include "Eco/AnjiaoEcoCfgView.h"
+#include "Eco/AnjiaoEcoSubsystem.h"
+#include "AnjiaoSaveFile.h"
+#include "Misc/Paths.h"
 #include "Services/AnjiaoServiceRegistry.h"
 #include "Services/AnjiaoAttributeRules.h"
 #include "Services/AnjiaoStackRules.h"
@@ -66,6 +75,13 @@ namespace
 	FDelegateHandle GRestIntentHandle;
 	FDelegateHandle GAllocateIntentHandle;
 
+	// [玩测脚手架修复] 延迟控件创建句柄（InitGame 时 PlayerController 未就位 ⇒ 挂 PostLogin 后首帧）。
+	FDelegateHandle GEnsureWidgetsHandle;
+	TWeakObjectPtr<UWorld> GEnsureWidgetsWorld;
+
+	// [玩测脚手架修复] 读档完成事件句柄（桥回填后触发角色就绪信号 + HUD 刷新）。
+	FDelegateHandle GLoadDoneHandle;
+
 	// ---- 上游取数助手（经注册表 D-7；未绑定返回 nullptr，调用方守卫） ----
 
 	UAnjiaoPressureTickService* PressureOf(UWorld* World)
@@ -115,6 +131,182 @@ namespace
 	{
 		AAnjiaoCharacterPawn* Pawn = GPrimaryPawn.Get();
 		return Pawn ? Pawn->ProgressionComponent : nullptr;
+	}
+	UAnjiaoEcoSubsystem* EcoOf(UWorld* World)
+	{
+		return World ? World->GetSubsystem<UAnjiaoEcoSubsystem>() : nullptr;
+	}
+	const IAnjiaoContentApi* ContentOf(UWorld* World)
+	{
+		UGameInstance* GI = World ? World->GetGameInstance() : nullptr;
+		return GI ? GI->GetSubsystem<UAnjiaoContentSubsystem>() : nullptr;
+	}
+
+	// ---- [玩测脚手架]（第五十九批）：攻击/采集执行接线助手（B13/正式装配批落地后替换） ----
+
+	// 成长配置装载（与 RunCreateChain C4 同一受检路径；读档重建后新 Pawn 需补配置）。
+	void LoadClsConfigInto(UAnjiaoProgressionComponent* Prog)
+	{
+		if (!Prog) { return; }
+		TMap<FName, FAnjiaoClsCfgRow> ClsRows;
+		const TArray<FName> ClsFields = AnjiaoCheckedTableLoad::FieldSet({
+			TEXT("Id"), TEXT("HpFixedPerLevel"), TEXT("CasterKind"), TEXT("CastingAbility"),
+			TEXT("bHasCastingAbility"), TEXT("MaxRing"), TEXT("bSubclassGrantsCasting"),
+			TEXT("LevelCap"), TEXT("XpThreshold"), TEXT("XpGrant"), TEXT("bOnce"),
+			TEXT("UnlockLevel"), TEXT("UsesCap"), TEXT("ResetOn"), TEXT("ContributionPool"),
+			TEXT("ContributionValue"), TEXT("ContributionKind"), TEXT("ClassRowId"),
+			TEXT("ParentClassRowId"), TEXT("SubclassTierLevel"), TEXT("FeatureRowIds"),
+			TEXT("ProficiencyOptions"), TEXT("MasteryDiceStep"), TEXT("SourceRef") });
+		AnjiaoCheckedTableLoad::LoadTableChecked<FAnjiaoClsCfgRow>(
+			TEXT("/Game/Data/DT_ClassCfg.DT_ClassCfg"),
+			FAnjiaoClsCfgRow::StaticStruct(), ClsFields, &FAnjiaoClsCfgRow::Id, ClsRows,
+			TEXT("Anjiao playtest scaffold (cls config reload)"));
+		FAnjiaoClsCfgView ClsView;
+		BuildClsConfigView(ClsRows, ClsView);
+		Prog->InitializeWithConfig(ClsView);
+	}
+
+	// 主手武器行 ID（装备面读口；无武器返回 NAME_None ⇒ 攻击组装按徒手口径）。
+	FName MainHandWeaponRow(UWorld* World)
+	{
+		UAnjiaoItemSubsystem* Item = ItemOf(World);
+		if (!Item) { return NAME_None; }
+		const int64* MainId = Item->GetEquipped().SlotMap.Find(EAnjiaoSlot::MAIN);
+		if (!MainId) { return NAME_None; }
+		for (const FAnjiaoItemEntry& E : Item->GetInstances().Instances)
+		{
+			if (E.InstanceId == *MainId) { return E.RowId; }
+		}
+		return NAME_None;
+	}
+
+	// 攻击组装/目标 AC 解析器绑定（API-CHT-006 上游接缝；照五链测试同构，生产口径）。
+	void WireAttackResolvers(UWorld* World)
+	{
+		UAnjiaoCombatSubsystem* Combat = CombatOf(World);
+		if (!Combat) { return; }
+		TWeakObjectPtr<UWorld> WeakWorld(World);
+		Combat->SetAttackBuildResolver([WeakWorld](const FAnjiaoAttackIntent& Intent) -> FAnjiaoAttackBuild
+		{
+			FAnjiaoAttackBuild B;
+			UWorld* W = WeakWorld.Get();
+			UAnjiaoCharacterComponent* Char = CharOf(W);
+			UAnjiaoProgressionComponent* Prog = ProgOf(W);
+			if (!Char || !Prog) { return B; }
+			const int32 StrMod = AnjiaoAttributeRules::AbilityModifierOf(Char->GetAbilityScore(EAnjiaoAbility::STR));
+			B.AttackModifier = StrMod + Prog->GetProficiencyBonus();
+			// 武器行：意图指定优先，否则主手装备；都无 ⇒ 徒手 1d4（[玩测脚手架] 占位，正式归内容行）。
+			FName WeaponRow = Intent.SourceRowId;
+			if (WeaponRow.IsNone()) { WeaponRow = MainHandWeaponRow(W); }
+			const IAnjiaoContentApi* Content = ContentOf(W);
+			const FAnjiaoEquipmentRow* Equip = (Content && !WeaponRow.IsNone()) ? Content->FindEquipmentRow(WeaponRow) : nullptr;
+			if (Equip) { B.DamageExpr = Equip->DamageDice; }
+			else { B.DamageExpr.Count = 1; B.DamageExpr.Faces = 4; }
+			B.FlatBonus = StrMod;
+			return B;
+		});
+		Combat->SetTargetAcResolver([WeakWorld](FName RowId, int64 InstanceId) -> int32
+		{
+			UWorld* W = WeakWorld.Get();
+			const IAnjiaoContentApi* Content = ContentOf(W);
+			const FAnjiaoCreatureRow* Cre = Content ? Content->FindCreatureRow(RowId) : nullptr;
+			if (Cre) { return Cre->BaseAc; }
+			UAnjiaoCharacterComponent* Char = CharOf(W);
+			return Char ? AnjiaoStackRules::GetArmorClass(Char->GetArmorClassInputs()) : 0;
+		});
+	}
+
+	// 输入资产注入（IMC/IA 资产经 MCP 建；键位占位 ⛔OPEN-0248，资产缺失则不配置不猜）。
+	void ConfigurePlaytestInput(AAnjiaoCharacterPawn* Pawn)
+	{
+		if (!Pawn || !Pawn->InputCollectorComponent) { return; }
+		UInputMappingContext* IMC = LoadObject<UInputMappingContext>(nullptr, TEXT("/Game/Input/IMC_Playtest.IMC_Playtest"));
+		UInputAction* Move = LoadObject<UInputAction>(nullptr, TEXT("/Game/Input/IA_Move.IA_Move"));
+		UInputAction* Attack = LoadObject<UInputAction>(nullptr, TEXT("/Game/Input/IA_Attack.IA_Attack"));
+		UInputAction* Gather = LoadObject<UInputAction>(nullptr, TEXT("/Game/Input/IA_Gather.IA_Gather"));
+		if (!IMC || !Move || !Attack)
+		{
+			UE_LOG(LogTemp, Warning, TEXT("[Anjiao][玩测脚手架] 输入资产缺失（IMC/IA_Move/IA_Attack），输入未配置。"));
+			return;
+		}
+		Pawn->InputCollectorComponent->ConfigureInput(IMC, Attack, Move, Gather);
+	}
+
+	// [玩测脚手架修复]（第五十九批）控件创建：InitGame 时 PlayerController 未就位（Login 在其后），
+	// 故挂世界 TickEnd 延迟到首个 PC 可用帧创建（幂等；创建后自摘钩子）。零 RUN-* 写。
+	void EnsureWidgetsTick(UWorld* InWorld, ELevelTick /*TickType*/, float /*DeltaTime*/)
+	{
+		UWorld* W = GEnsureWidgetsWorld.Get();
+		UAnjiaoUiService* Ui = GUiService.Get();
+		if (!W || !Ui || InWorld != W)
+		{
+			return;
+		}
+		APlayerController* PC = W->GetFirstPlayerController();
+		if (!PC)
+		{
+			return; // PC 未就位 ⇒ 下一帧再试
+		}
+		if (!GHudWidget.IsValid())
+		{
+			UAnjiaoHudWidget* Hud = CreateWidget<UAnjiaoHudWidget>(PC, UAnjiaoHudWidget::StaticClass());
+			if (Hud)
+			{
+				Hud->InitWithUiService(Ui);
+				Hud->AddToViewport();
+				GHudWidget = Hud;
+			}
+		}
+		if (!GMenuWidget.IsValid())
+		{
+			UAnjiaoMenuWidget* Menu = CreateWidget<UAnjiaoMenuWidget>(PC, UAnjiaoMenuWidget::StaticClass());
+			if (Menu)
+			{
+				Menu->InitWithUiService(Ui);
+				Menu->AddToViewport();
+				GMenuWidget = Menu;
+			}
+		}
+		// 两控件就位 ⇒ 摘钩子（一次性）。
+		if (GHudWidget.IsValid() && GMenuWidget.IsValid())
+		{
+			if (GEnsureWidgetsHandle.IsValid())
+			{
+				FWorldDelegates::OnWorldTickEnd.Remove(GEnsureWidgetsHandle);
+				GEnsureWidgetsHandle.Reset();
+			}
+			// HP 读口补注入（角色可能先于控件生成）。
+			if (AAnjiaoCharacterPawn* Pawn = GPrimaryPawn.Get())
+			{
+				if (Pawn->DamageableComponent)
+				{
+					if (GHudWidget.IsValid()) { GHudWidget->SetHpReadoutSource(Pawn->DamageableComponent); }
+					Ui->SetDamageableEventSource(Pawn->DamageableComponent);
+				}
+				if (GMenuWidget.IsValid()) { GMenuWidget->SetCharacterReady(true); }
+				Ui->TriggerHudRefresh();
+			}
+		}
+	}
+
+	// 移速比率接缝（API-CHT-003 合算：装备前置不足贡献项；IMMOBILE 千分比 0 ⇒ 禁移）。
+	void WireMoveRatio(UWorld* World, AAnjiaoCharacterPawn* Pawn)
+	{
+		if (!Pawn || !Pawn->MoveComponent) { return; }
+		TWeakObjectPtr<UWorld> WeakWorld(World);
+		Pawn->MoveComponent->SetMoveRatioResolver([WeakWorld]() -> int32
+		{
+			UWorld* W = WeakWorld.Get();
+			UAnjiaoItemSubsystem* Item = ItemOf(W);
+			if (!Item) { return 1000; }
+			TArray<FAnjiaoStackContribution> Contributions;
+			for (const TPair<EAnjiaoSlot, int64>& Pair : Item->GetEquipped().SlotMap)
+			{
+				const FAnjiaoEquipContributions C = Item->GetEquipmentContributions(Pair.Value);
+				Contributions.Append(C.MoveRatios);
+			}
+			return AnjiaoStackRules::EvaluateStacks(Contributions).RatioProductPermille;
+		});
 	}
 
 	// ---- 角色接线（创建链 C8 / 读档 L7 共用；登记 + 接缝注入，零业务规则） ----
@@ -299,6 +491,22 @@ namespace
 			Pawn->MoveComponent->SetInputApi(Gate);
 		}
 
+		// [玩测脚手架]（第五十九批）：移速比率接缝 + 攻击解析器 + HP 读口。
+		// 注：ConfigurePlaytestInput 不在此处——WireCharacter 先于 Possess，控制器为空绑定会跳过；
+		// 改在 SpawnCharacterPawn 的 Possess 之后调用。
+		WireMoveRatio(World, Pawn);
+		WireAttackResolvers(World);
+		if (GUiService.IsValid() && Pawn->DamageableComponent)
+		{
+			GUiService->SetDamageableEventSource(Pawn->DamageableComponent);
+		}
+		if (GHudWidget.IsValid() && Pawn->DamageableComponent)
+		{
+			GHudWidget->SetHpReadoutSource(Pawn->DamageableComponent);
+		}
+		// 注：角色就位信号（菜单就绪 + HUD 刷新）不在此处——WireCharacter 先于创建链 C2 写属性，
+		// 此时刷新 HUD 会读未初始化属性。改在 RunCreateChain C2 之后 / 读档回填之后触发。
+
 		// 魔法/地牢角色就位后重订阅（LoadConfig 时角色未就位；C12 创建链/读档生成后补订阅）。
 		if (Magic) { Magic->ResubscribeCharacterEvents(); }
 		if (Dun) { Dun->ResubscribeCharacterEvents(); }
@@ -342,17 +550,161 @@ namespace
 
 	// ---- 意图路由回调（EVT-UI-001~008 → 既有写入口/权威时序） ----
 
+	// [玩测脚手架] 攻击执行段（SEQ-ATTACK A1~A8 的装配侧调用；正式怪物生成归 B13）。
+	void ExecutePlaytestAttack(UWorld* World, const FAnjiaoUiActionIntent& Intent)
+	{
+		UAnjiaoCombatSubsystem* Combat = CombatOf(World);
+		AAnjiaoCharacterPawn* Pawn = GPrimaryPawn.Get();
+		if (!Combat || !Pawn) { return; }
+
+		// 目标寻址：意图指定优先；否则最近存活假人（玩测脚手架；无目标则只起锁不结算）。
+		FName TargetRowId;
+		int64 TargetInstanceId = Intent.TargetInstanceId;
+		if (TargetInstanceId > 0)
+		{
+			// 意图带实例号：经战斗登记口反查（行 ID + 实例号寻址，禁 Actor 引用）。
+			// 玩测目标只有假人一行（正式多目标归 B13）；未登记 ⇒ 不结算。
+			UAnjiaoDamageableComponent* Dmg = Combat->FindDamageable(FName(TEXT("CRE-3-2-11")), TargetInstanceId);
+			if (Dmg) { TargetRowId = Dmg->GetRowId(); }
+		}
+		else
+		{
+			AAnjiaoPlaytestDummy* Dummy = AnjiaoPlaytestScaffold::FindNearestDummy(World, Pawn->GetActorLocation());
+			if (Dummy && Dummy->DamageableComponent)
+			{
+				TargetRowId = Dummy->DamageableComponent->GetRowId();
+				TargetInstanceId = Dummy->DamageableComponent->GetInstanceId();
+			}
+		}
+		if (TargetRowId.IsNone() || TargetInstanceId == 0)
+		{
+			return; // 无目标：起锁已完成（战斗锚点①已自察），不结算不猜目标
+		}
+
+		FAnjiaoAttackIntent Attack;
+		Attack.AttackerRowId = FName(TEXT("PLAYER"));
+		Attack.AttackerInstanceId = 1;
+		Attack.TargetRowId = TargetRowId;
+		Attack.TargetInstanceId = TargetInstanceId;
+		Attack.SourceRowId = MainHandWeaponRow(World);
+		// 优劣势来源位（判定归门控 API-INP-004；站定不足 ⇒ 劣势，已定两条之一）。
+		UAnjiaoActionGateSubsystem* Gate = GateOf(World);
+		if (Gate)
+		{
+			FAnjiaoActionIntent QuoteIntent;
+			QuoteIntent.ActionRowId = Intent.ActionRowId;
+			Attack.AdvantageSources = Gate->CollectAdvantageSources(QuoteIntent);
+		}
+		const FAnjiaoAttackResolution Res = Combat->ResolveAttack(Attack);
+
+		// 击杀后果（A6/A7 并列直调；跨零沿只发一次，此处按 HP=0 且本次命中判定）。
+		if (Res.bHit && Res.Damage.HpAfter <= 0 && Res.Damage.HpBefore > 0)
+		{
+			UAnjiaoEcoSubsystem* Eco = EcoOf(World);
+			UAnjiaoProgressionComponent* Prog = ProgOf(World);
+			FAnjiaoCellKey DeathCell; // 假人死亡格键按位置换算（灰盒 200cm 口径）
+			if (AAnjiaoPlaytestDummy* Dummy = AnjiaoPlaytestScaffold::FindNearestDummy(World, Pawn->GetActorLocation()))
+			{
+				DeathCell.X = FMath::FloorToInt(Dummy->GetActorLocation().X / 200.0);
+				DeathCell.Y = FMath::FloorToInt(Dummy->GetActorLocation().Y / 200.0);
+			}
+			if (Eco)
+			{
+				Eco->OnCreatureKilled(TargetRowId, DeathCell);
+			}
+			if (Prog)
+			{
+				// 击杀经验按危险度档行（CLS-XP-SRC-KILL-*；危险度→行映射 [玩测脚手架] 三档）。
+				const IAnjiaoContentApi* Content = ContentOf(World);
+				const FAnjiaoCreatureRow* Cre = Content ? Content->FindCreatureRow(TargetRowId) : nullptr;
+				FName XpRow(TEXT("CLS-XP-SRC-KILL-I"));
+				if (Cre)
+				{
+					if (Cre->Danger == EAnjiaoRegionDifficulty::ZONE_LV5_8) { XpRow = FName(TEXT("CLS-XP-SRC-KILL-III")); }
+					else if (Cre->Danger == EAnjiaoRegionDifficulty::ZONE_LV9_12) { XpRow = FName(TEXT("CLS-XP-SRC-KILL-V")); }
+				}
+				Prog->GrantXp(XpRow, 1);
+			}
+		}
+	}
+
+	// [玩测脚手架] 采集执行段（API-ECO-GATHER → API-ITEM-001；起锁复用近战动作锚点行，同五链测试口径）。
+	void ExecutePlaytestGather(UWorld* World, const FAnjiaoUiActionIntent& Intent)
+	{
+		UAnjiaoEcoSubsystem* Eco = EcoOf(World);
+		UAnjiaoActionGateSubsystem* Gate = GateOf(World);
+		AAnjiaoCharacterPawn* Pawn = GPrimaryPawn.Get();
+		if (!Eco || !Gate || !Pawn) { return; }
+
+		// 节点寻址：意图带格键优先；否则玩家当前格（玩测脚手架：走近采集点按 E）。
+		FAnjiaoCellKey Cell = Intent.TargetCell;
+		if (Cell.X == 0 && Cell.Y == 0)
+		{
+			const FVector Loc = Pawn->GetActorLocation();
+			Cell.X = FMath::FloorToInt(Loc.X / 200.0);
+			Cell.Y = FMath::FloorToInt(Loc.Y / 200.0);
+		}
+		const FAnjiaoGatherNodeReadout Node = Eco->GetGatherNodeReadout(Cell);
+		// 无节点格读数 bGatherable=true 是哨兵（NodeRowId 空）；须有真实节点行才可采（不猜节点）。
+		if (!Node.bGatherable || Node.NodeRowId.IsNone())
+		{
+			return; // 无可采节点：不起锁不结算
+		}
+
+		// 起锁（采集动作经门控；玩测复用近战攻击行作动作锚点，同 GWT-FIVE-CHAINS-01 口径）。
+		FAnjiaoActionIntent GatherIntent;
+		GatherIntent.ActionRowId = AnjiaoActionCfgIds::ExecAttackMelee;
+		GatherIntent.TargetCell = Cell;
+		const FAnjiaoActionQuote Quote = Gate->BeginAction(GatherIntent);
+		if (!Quote.bAllowed)
+		{
+			return; // 准入失败零写入（理由行 ID 归门控）
+		}
+
+		// 采集结算（植物路径；产出入包经 API-ITEM-001，再生截止经 REGEN-* 行）。
+		const FAnjiaoGatherResult Result = Eco->Gather(FName(TEXT("GATHER-PLANT")), 0, Cell);
+		if (Result.bSucceeded)
+		{
+			// 体力消耗（ECO-GATHER-VIGOR 行；经 API-CHR-009，计账归 CHR）。
+			const FAnjiaoEcoCfgRow* VigorRow = Eco->GetConfigView().FindRow(AnjiaoEcoCfgIds::GatherVigorRow);
+			UAnjiaoCharacterComponent* Char = CharOf(World);
+			if (VigorRow && Char && VigorRow->Numer > 0)
+			{
+				Char->SpendVigor(VigorRow->Numer, FName(TEXT("GATHER-VIGOR")));
+			}
+			// 采集经验（CLS-XP-SRC-GATHER 行；经 API-CLS-002）。
+			if (UAnjiaoProgressionComponent* Prog = ProgOf(World))
+			{
+				Prog->GrantXp(AnjiaoClsCfgIds::XpSrcGather, 1);
+			}
+		}
+	}
+
 	void RouteActionIntent(UWorld* World, const FAnjiaoUiActionIntent& Intent)
 	{
 		// EVT-UI-001 → 采集侧译 TYP-ACTION-INTENT → 调一次 API-INP-001（准入唯一在门控）。
 		UAnjiaoActionGateSubsystem* Gate = GateOf(World);
 		if (!Gate) { return; }
+
+		// [玩测脚手架] 采集意图（ACT-GATHER 占位行）：起锁 + 结算归采集执行段。
+		if (Intent.ActionRowId == FName(TEXT("ACT-GATHER")))
+		{
+			ExecutePlaytestGather(World, Intent);
+			return;
+		}
+
 		FAnjiaoActionIntent ActionIntent;
 		ActionIntent.ActionRowId = Intent.ActionRowId;
 		ActionIntent.TargetInstanceId = Intent.TargetInstanceId;
 		ActionIntent.TargetCell = Intent.TargetCell;
 		ActionIntent.HeldItemInstanceId = Intent.HeldItemInstanceId;
-		Gate->BeginAction(ActionIntent);
+		const FAnjiaoActionQuote Quote = Gate->BeginAction(ActionIntent);
+
+		// [玩测脚手架] 攻击执行段：起锁成功后结算（SEQ-ATTACK；正式目标生成归 B13）。
+		if (Quote.bAllowed && Intent.ActionRowId == AnjiaoActionCfgIds::ExecAttackMelee)
+		{
+			ExecutePlaytestAttack(World, Intent);
+		}
 	}
 
 	void RouteDungeonIntent(UWorld* World, const FAnjiaoUiDungeonIntent& Intent)
@@ -504,6 +856,19 @@ namespace AnjiaoGameSession
 			{ if (UAnjiaoUiService* U = WeakUi.Get()) { U->TriggerHudRefresh(); } });
 		}
 
+		// [玩测脚手架修复]（第五十九批）读档完成（EVT-SAV-001 方向 LOAD，桥回填后）⇒ 角色就绪信号 + HUD 刷新。
+		if (UAnjiaoSaveSubsystem* SaveForLoad = SaveOf(World))
+		{
+			TWeakObjectPtr<UAnjiaoUiService> WeakUi(Ui);
+			GLoadDoneHandle = SaveForLoad->OnSlotWritten().AddLambda(
+				[WeakUi](const FAnjiaoSlotWrittenEvent& Ev)
+				{
+					if (Ev.Direction != EAnjiaoSaveDirection::LOAD) { return; }
+					if (GMenuWidget.IsValid()) { GMenuWidget->SetCharacterReady(true); }
+					if (UAnjiaoUiService* U = WeakUi.Get()) { U->TriggerHudRefresh(); }
+				});
+		}
+
 		// 读档世界切换接缝（SEQ-LOAD L6；首版单主世界，当前世界即目标）。
 		if (UAnjiaoSaveSubsystem* Save = SaveOf(World))
 		{
@@ -517,6 +882,20 @@ namespace AnjiaoGameSession
 				if (GPrimaryPawn.Get() == nullptr)
 				{
 					AnjiaoGameSession::SpawnCharacterPawn(W, /*bFromSave*/ true);
+				}
+				// [玩测脚手架]（第五十九批）：读档补载成长配置（新 Pawn 配置为空；派生量读档后现算需要）。
+				if (AAnjiaoCharacterPawn* Pawn = GPrimaryPawn.Get())
+				{
+					LoadClsConfigInto(Pawn->ProgressionComponent);
+				}
+				// [玩测脚手架] 假人重登记（槽内生命体征面含假人 ⇒ L10 行 ID 不悬空；HP 由桥回填）。
+				FAnjiaoSaveSlot Slot;
+				bool bFromBackup = false;
+				const FString SlotPath = FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("SaveGames"),
+					FString::Printf(TEXT("slot_%d.sav"), SlotId));
+				if (AnjiaoSaveFile::ReadSlotWithBackup(SlotPath, Slot, bFromBackup))
+				{
+					AnjiaoPlaytestScaffold::PrepareForLoad(W, Slot);
 				}
 				return true;
 			});
@@ -533,25 +912,18 @@ namespace AnjiaoGameSession
 		}
 
 		// HUD/菜单控件挂视口（布局 ⛔OPEN-0249，本批只交控件壳与通路）。
-		if (APlayerController* PC = World->GetFirstPlayerController())
+		// [玩测脚手架修复]（第五十九批）：InitGame 时 PlayerController 未就位（Login 在其后）⇒
+		// 即时 CreateWidget 会被静默跳过（C12 遗留时序缺陷）。改挂世界 TickEnd 延迟到首个 PC 可用帧。
+		if (Ui)
 		{
-			if (Ui)
+			GEnsureWidgetsWorld = World;
+			if (GEnsureWidgetsHandle.IsValid())
 			{
-				UAnjiaoHudWidget* Hud = CreateWidget<UAnjiaoHudWidget>(PC, UAnjiaoHudWidget::StaticClass());
-				if (Hud)
-				{
-					Hud->InitWithUiService(Ui);
-					Hud->AddToViewport();
-					GHudWidget = Hud;
-				}
-				UAnjiaoMenuWidget* Menu = CreateWidget<UAnjiaoMenuWidget>(PC, UAnjiaoMenuWidget::StaticClass());
-				if (Menu)
-				{
-					Menu->InitWithUiService(Ui);
-					Menu->AddToViewport();
-					GMenuWidget = Menu;
-				}
+				FWorldDelegates::OnWorldTickEnd.Remove(GEnsureWidgetsHandle);
 			}
+			GEnsureWidgetsHandle = FWorldDelegates::OnWorldTickEnd.AddStatic(&EnsureWidgetsTick);
+			// 若 PC 已就位（读档重载等路径）则立即尝试一次。
+			EnsureWidgetsTick(World, LEVELTICK_TimeOnly, 0.0f);
 		}
 	}
 
@@ -583,6 +955,32 @@ namespace AnjiaoGameSession
 		GMenuWidget = nullptr;
 		GPrimaryPawn = nullptr;
 		GUiService = nullptr;
+
+		// [玩测脚手架修复]（第五十九批）：摘延迟控件创建钩子 + 读档完成事件句柄。
+		if (GEnsureWidgetsHandle.IsValid())
+		{
+			FWorldDelegates::OnWorldTickEnd.Remove(GEnsureWidgetsHandle);
+			GEnsureWidgetsHandle.Reset();
+		}
+		GEnsureWidgetsWorld = nullptr;
+		if (GLoadDoneHandle.IsValid())
+		{
+			// OnSlotWritten 订阅在进程级 Save 子系统；经 GUiService 世界取（解绑时世界仍在）。
+			if (UAnjiaoUiService* Ui = GUiService.Get())
+			{
+				if (UWorld* W = Ui->GetWorld())
+				{
+					if (UAnjiaoSaveSubsystem* Save = SaveOf(W))
+					{
+						Save->OnSlotWritten().Remove(GLoadDoneHandle);
+					}
+				}
+			}
+			GLoadDoneHandle.Reset();
+		}
+
+		// [玩测脚手架]（第五十九批）：清理假人与采集点标记（床铺/备料属正式面，随世界卸载）。
+		AnjiaoPlaytestScaffold::Teardown();
 	}
 
 	AAnjiaoCharacterPawn* SpawnCharacterPawn(UWorld* World, bool bFromSave)
@@ -612,6 +1010,8 @@ namespace AnjiaoGameSession
 		{
 			PC->Possess(Pawn);
 		}
+		// [玩测脚手架]（第五十九批）：输入资产注入须在 Possess 之后（控制器就位才有 InputComponent 可绑）。
+		ConfigurePlaytestInput(Pawn);
 		return Pawn;
 	}
 
@@ -644,7 +1044,12 @@ namespace AnjiaoGameSession
 		{
 			// BaseSeed 注入（只准一次；新档创建期注入，非链内掷，INV-01）。
 			// 种子来源：会话创建期固定注入（[技术值] 记回执；读档经 RestoreStreams 恢复）。
-			Combat->GetDiceService()->InjectBaseSeed(20261115);
+			// 仅首次注入（BaseSeed==0 哨兵）：骰子服务 World 级，同会话多次创建/PIE 重启复用同一 World，
+			// 重复注入会触发断言；已注入则沿用（读档路径经 RestoreStreams 逐字恢复，不经此口）。
+			if (Combat->GetDiceService()->GetStreams().BaseSeed == 0)
+			{
+				Combat->GetDiceService()->InjectBaseSeed(20261115);
+			}
 		}
 
 		// ---- C8 先生成 Pawn（组件宿主就位），再写各面（C2~C7 经写入口） ----
@@ -708,6 +1113,8 @@ namespace AnjiaoGameSession
 
 		// ---- C7 初始状态（三压力初值 + HP 初值经 API-CHT-005 + 等级 1/经验 0 + HitDiceSpent=0） ----
 		// 起始三压力 ↑ 需/12-character 3.1.2d（饥饿/体力/理智 100，[初值]）。
+		// 新建角色 CurrentValues 为空 ⇒ 先播种 0（唯一 writer 组件），再经写入口加初值。
+		Char->InitializePressureValues();
 		Char->ApplyHungerDelta(100, FName(TEXT("CREATE-HUNGER")));
 		Char->ApplyVigorRegen(100, FName(TEXT("CREATE-VIGOR")));
 		// 理智初值经贡献项（INSTANT 入账）。
@@ -730,6 +1137,20 @@ namespace AnjiaoGameSession
 			Save->SetSessionDifficulty(Intent.Difficulty); // 难度属进度面（I-C5）
 			// 首次写盘请求（链尾帧边界 flush，I-C8 链内零 Flush）；自动触发轮转槽（非手动槽）。
 			Save->RequestSave(EAnjiaoSaveTrigger::PHASE_CHANGE, 0);
+		}
+
+		// [玩测脚手架]（第五十九批）：角色就位后布置玩测世界（假人/武器/采集点/床铺；正式世界生成归 B13）。
+		AnjiaoPlaytestScaffold::SetupWorld(World);
+
+		// [玩测脚手架] 角色就绪信号：创建链各面（C2 属性/C4 职业/C7 初始状态）已全部写入 ⇒
+		// 菜单存档按钮解禁 + HUD 转正式渲染（零自算；此前刷新会读未初始化派生量）。
+		if (GMenuWidget.IsValid())
+		{
+			GMenuWidget->SetCharacterReady(true);
+		}
+		if (GUiService.IsValid())
+		{
+			GUiService->TriggerHudRefresh();
 		}
 		return true;
 	}

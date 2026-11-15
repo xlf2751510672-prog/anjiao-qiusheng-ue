@@ -75,6 +75,30 @@ void UAnjiaoSaveWorldBridge::Deinitialize()
 	Super::Deinitialize();
 }
 
+// ============================================================ 成长组件懒取（第五十九批读档同路修复）
+
+UAnjiaoProgressionComponent* UAnjiaoSaveWorldBridge::ProgressionNow() const
+{
+	// Initialize 时角色未就位 ⇒ 缓存为空；收面/回填时经主角色补取。
+	// 读档重建新 Pawn 后旧组件失效 ⇒ 缓存失效也重取（不缓死）。
+	if (UAnjiaoProgressionComponent* Cached = Progression.Get())
+	{
+		return Cached;
+	}
+	if (UAnjiaoPressureTickService* P = Pressure.Get())
+	{
+		if (UAnjiaoCharacterComponent* Char = P->GetPrimaryCharacter())
+		{
+			// 测试夹具角色可能 NewObject 直构、无 Actor 宿主 ⇒ GetOwner 空守卫（生产 Pawn 必有宿主）。
+			if (AActor* Owner = Char->GetOwner())
+			{
+				return Owner->FindComponentByClass<UAnjiaoProgressionComponent>();
+			}
+		}
+	}
+	return nullptr;
+}
+
 // ============================================================ CollectSlot（W5 收面，只读）
 
 void UAnjiaoSaveWorldBridge::CollectSlot(FAnjiaoSaveSlot& OutSlot, bool& bOutHasWorld) const
@@ -117,8 +141,8 @@ void UAnjiaoSaveWorldBridge::CollectSlot(FAnjiaoSaveSlot& OutSlot, bool& bOutHas
 		OutSlot.WorldState.ExploredChunks = WI->GetExploredChunks();
 	}
 
-	// #16 SEC-CLS（成长面，C8 MOD-CLS；经主角色成长组件）。
-	if (UAnjiaoProgressionComponent* Prog = Progression.Get())
+	// #16 SEC-CLS（成长面，C8 MOD-CLS；经主角色成长组件懒取）。
+	if (UAnjiaoProgressionComponent* Prog = ProgressionNow())
 	{
 		OutSlot.ClsProgression = Prog->GetProgression();
 	}
@@ -219,7 +243,7 @@ bool UAnjiaoSaveWorldBridge::RestoreSlot(const FAnjiaoSaveSlot& InSlot)
 	}
 
 	// #16 SEC-CLS：成长面回填（派生量零回填，读档后现算；OnceXpKeys/FeatureUses 逐字恢复）。
-	if (UAnjiaoProgressionComponent* Prog = Progression.Get())
+	if (UAnjiaoProgressionComponent* Prog = ProgressionNow())
 	{
 		Prog->RestoreFromSave(InSlot.ClsProgression);
 	}

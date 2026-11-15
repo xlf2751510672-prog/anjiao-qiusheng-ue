@@ -48,6 +48,9 @@ public:
 	virtual const TArray<FAnjiaoDamageResolved>& GetRecentDamageEvents() const override { return RecentDamageEvents; }
 	virtual FAnjiaoUiHudRefreshSignature& OnHudRefresh() override { return HudRefreshSubscribers; }
 
+	/** [玩测脚手架] 最近自动档槽 ID（转抄 API-SAV-005 读口；无 ⇒ 0；读档按钮消费，零自算）。 */
+	int32 GetMostRecentAutoSlotId() const;
+
 	// ---- 上游只读接口注入（装配根 D-7；未绑定 ⇒ 对应读数缺省，不猜值） ----
 	void SetCharacterApi(IAnjiaoCharacterApi* InApi) { CharacterApi = InApi; SubscribeAuthorityEvents(); }
 	void SetItemApi(IAnjiaoItemApi* InApi) { ItemApi = InApi; SubscribeAuthorityEvents(); }

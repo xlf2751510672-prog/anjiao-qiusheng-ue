@@ -48,6 +48,10 @@ namespace AnjiaoEcoCfgIds
 	inline const FName GatherSeconds = FName(TEXT("SECONDS"));
 	inline const FName GatherUproot = FName(TEXT("UPROOT"));
 
+	// GATHER 参数行 ID（内容导入批已落表；采集执行段消费）
+	inline const FName GatherVigorRow = FName(TEXT("ECO-GATHER-VIGOR"));
+	inline const FName GatherSecondsRow = FName(TEXT("ECO-GATHER-SECONDS"));
+
 	// TRAIL 子标签（Band 列）
 	inline const FName TrailBase = FName(TEXT("BASE"));
 	inline const FName TrailCoefficient = FName(TEXT("COEFFICIENT"));

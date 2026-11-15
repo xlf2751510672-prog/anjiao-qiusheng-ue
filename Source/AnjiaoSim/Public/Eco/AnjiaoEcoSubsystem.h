@@ -95,6 +95,12 @@ public:
 	FAnjiaoEcoPopulation& GetPopulationForTest() { return Population; }
 #endif
 
+#if !UE_BUILD_SHIPPING
+	/** [玩测脚手架]（第五十九批）采集节点播种口（仅非 Shipping 构建；writer 仍是本子系统）。
+	 *  正式世界生成归 B13/内容批；本口只供玩测灰盒采集点，幂等（已有同格节点不覆盖）。 */
+	void SeedPlaytestGatherNode(FAnjiaoCellKey Cell, FName NodeRowId);
+#endif
+
 private:
 	// ---- 内部助手 ----
 	int64 Now() const;

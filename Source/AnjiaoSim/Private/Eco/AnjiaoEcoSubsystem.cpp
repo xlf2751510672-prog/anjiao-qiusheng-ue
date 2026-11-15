@@ -898,6 +898,22 @@ void UAnjiaoEcoSubsystem::ImportState(FAnjiaoEcoPopulation&& InPopulation)
 	LastDailyAnchor = -1;
 }
 
+#if !UE_BUILD_SHIPPING
+void UAnjiaoEcoSubsystem::SeedPlaytestGatherNode(FAnjiaoCellKey Cell, FName NodeRowId)
+{
+	// [玩测脚手架]（第五十九批）：采集节点播种（writer 仍是本子系统；正式世界生成归 B13/内容批）。
+	// 幂等：同格已有节点不覆盖（读档回填的节点优先）；再生截止 = 0（即刻可采，派生 now ≥ 0）。
+	if (Population.GatherNodes.Contains(Cell))
+	{
+		return;
+	}
+	FAnjiaoGatherNode& Node = Population.GatherNodes.FindOrAdd(Cell);
+	Node.CellKey = Cell;
+	Node.NodeRowId = NodeRowId;
+	Node.RegenDeadlineSimSeconds = 0;
+}
+#endif
+
 // ============================================================ 测试夹具
 
 #if WITH_DEV_AUTOMATION_TESTS

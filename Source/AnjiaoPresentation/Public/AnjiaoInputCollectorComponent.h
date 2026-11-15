@@ -34,8 +34,11 @@ public:
 	/** 注入 UI 服务（C12：攻击键经 EVT-UI-001 意图回模拟层，采集侧译意图后发布，契约 41）。 */
 	void SetUiService(UAnjiaoUiService* InService) { UiService = InService; }
 
-	/** 配置 Enhanced Input 资产（键位 ⛔OPEN-0248 留接缝；本批只接绑定形状，具体键值归内容批）。 */
-	void ConfigureInput(UInputMappingContext* InContext, UInputAction* InAttackAction, UInputAction* InMoveAction);
+	/** 配置 Enhanced Input 资产（键位 ⛔OPEN-0248 留接缝；本批只接绑定形状，具体键值归内容批）。
+	 *  [玩测脚手架]（第五十九批）：InGatherAction 可选（默认 nullptr 兼容 C8 调用）；
+	 *  采集键 → EVT-UI-001 意图（ACT-GATHER 占位行，执行段归会话脚手架）；幂等可重入。 */
+	void ConfigureInput(UInputMappingContext* InContext, UInputAction* InAttackAction, UInputAction* InMoveAction,
+		UInputAction* InGatherAction = nullptr);
 
 private:
 	/** 攻击键 → 意图 → 调一次 API-INP-001（零秒数、零判定结论）。 */
@@ -43,6 +46,15 @@ private:
 
 	/** 移动轴 → 移动意图 → API-INP-006 ReportMovement（移动权威在移动组件，本组件只回报沿）。 */
 	void OnMoveTriggered(const FInputActionValue& Value);
+
+	/** [玩测脚手架] 采集键 → EVT-UI-001 意图（零秒数、零判定结论；执行段归会话）。 */
+	void OnGatherTriggered(const FInputActionValue& Value);
+
+	/** [玩测脚手架] 移动轴持续驱动 Pawn 位移（经移动组件判持锁/比率；位置权威归 Pawn）。 */
+	void DrivePlaytestMovement(const FInputActionValue& Value);
+
+	/** [玩测脚手架] IMC 挂载（经 Pawn 的控制器取 LocalPlayer；幂等）。 */
+	void EnsureMappingContextAdded();
 
 	/** 门控接口（装配根注入；未注入则按键无副作用，不猜）。 */
 	IAnjiaoInputApi* InputApi = nullptr;
@@ -60,6 +72,13 @@ private:
 	UPROPERTY(Transient)
 	TObjectPtr<UInputAction> MoveAction;
 
+	/** [玩测脚手架] 采集动作（可选；未配置则采集键无绑定）。 */
+	UPROPERTY(Transient)
+	TObjectPtr<UInputAction> GatherAction;
+
 	/** 上次回报的移动状态（幂等沿，同门控 bLastMoving 口径）。 */
 	bool bLastReportedMoving = false;
+
+	/** [玩测脚手架] IMC 是否已挂载（幂等重挂守卫）。 */
+	bool bMappingContextAdded = false;
 };

@@ -194,6 +194,12 @@ FAnjiaoUiHudReadout UAnjiaoUiService::GetHudReadout() const
 	return Out;
 }
 
+int32 UAnjiaoUiService::GetMostRecentAutoSlotId() const
+{
+	// [玩测脚手架] 转抄 API-SAV-005 读口（零自算；未绑定 ⇒ 0）。
+	return SaveApi != nullptr ? SaveApi->GetMostRecentAutoSlotId() : 0;
+}
+
 void UAnjiaoUiService::OnDamageResolved(const FAnjiaoDamageResolved& Event)
 {
 	// 伤害飘字（EVT-CHT-001 转抄入临时环；零自算，呈现侧临时态非 RUN-*）。
